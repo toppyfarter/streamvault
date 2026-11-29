@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 APP_NAME = "StreamVault"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_PUBLISHER = "StreamVault"
 
 
@@ -51,6 +51,7 @@ def find_binary(name: str) -> str | None:
 @dataclass
 class AppConfig:
     theme: str = "dark"
+    language: str = "en"
     download_dir: str = ""
     mode: str = "video"
     video_format: str = "mp4"
@@ -63,6 +64,7 @@ class AppConfig:
     embed_metadata: bool = True
     download_subtitles: bool = False
     allow_playlists: bool = True
+    strict_spotify_match: bool = True
 
     def __post_init__(self) -> None:
         if not self.download_dir:

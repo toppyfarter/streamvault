@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import collections
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import re
 import subprocess
@@ -19,24 +18,6 @@ from core.spotify_resolver import SpotifyTrack, is_spotify_url, resolve_spotify_
 
 ProgressCallback = Callable[[float, str, str, str], None]
 LogCallback = Callable[[str], None]
-
-_MAX_CONCURRENT_ITEMS = 4
-_SEARCH_YDL_LOCAL = threading.local()
-
-
-def _fast_ydl_base_opts() -> dict:
-    return {
-        "concurrent_fragment_downloads": 8,
-        "http_chunk_size": 10 * 1024 * 1024,
-        "buffersize": 64 * 1024,
-        "retries": 5,
-        "fragment_retries": 5,
-        "file_access_retries": 3,
-        "socket_timeout": 20,
-        "quiet": True,
-        "no_warnings": True,
-        "windowsfilenames": True,
-    }
 
 NOISE_KEYWORDS = (
     "remix",
@@ -341,8 +322,6 @@ def _transcode_video_if_needed(
             "2",
             "-row-mt",
             "1",
-            "-threads",
-            "0",
             "-c:a",
             acodec,
             "-b:a",
@@ -367,8 +346,6 @@ def _transcode_video_if_needed(
             str(cfg.compression_crf),
             "-preset",
             "medium",
-            "-threads",
-            "0",
         ]
         if vcodec == "libx265":
             cmd += ["-tag:v", "hvc1"]
@@ -498,50 +475,62 @@ def _collect_paths_from_info(info: dict | None, out: list[Path]) -> None:
         out.append(Path(fp))
 
 
-def _expand_youtube_playlist_urls(url: str) -> list[str]:
-    """Quickly resolve a YouTube playlist URL into individual video URLs for parallel download."""
-    flat_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "extract_flat": "in_playlist",
-        "noplaylist": False,
-        "skip_download": True,
-        "socket_timeout": 15,
-    }
-    try:
-        with yt_dlp.YoutubeDL(flat_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        if not isinstance(info, dict):
-            return []
-        entries = list(info.get("entries") or [])
-        urls: list[str] = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            raw_u = entry.get("url") or entry.get("webpage_url") or entry.get("id") or ""
-            item_url = str(raw_u).strip()
-            if item_url and not item_url.startswith("http"):
-                item_url = f"https://www.youtube.com/watch?v={item_url}"
-            if item_url:
-                urls.append(item_url)
-        return urls
-    except Exception:
-        return []
-
-
-def _build_youtube_ydl_opts(
+def _download_youtube(
+    url: str,
     out_dir: Path,
     cfg: AppConfig,
     ffmpeg_dir: str | None,
-    noplaylist: bool,
-) -> dict:
-    ydl_opts = _fast_ydl_base_opts()
-    ydl_opts["outtmpl"] = str(out_dir / "%(title)s.%(ext)s")
-    ydl_opts["noplaylist"] = noplaylist
+    on_progress: ProgressCallback,
+    on_log: LogCallback,
+    cancel_event: threading.Event,
+    selected_urls: list[str] | None = None,
+) -> list[Path]:
+    downloaded_files: list[Path] = []
+    item_progress_state = {"idx": 1, "total": 1}
+
+    def hook(d: dict) -> None:
+        if cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user.")
+        idx_i = item_progress_state["idx"]
+        tot_i = max(1, item_progress_state["total"])
+        base = ((idx_i - 1) / tot_i) * 90.0
+        span = 90.0 / tot_i
+        prefix = f"[{idx_i}/{tot_i}] " if tot_i > 1 else ""
+
+        status = d.get("status")
+        if status == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            done = d.get("downloaded_bytes") or 0
+            frac = (done / total) if total > 0 else 0.0
+            pct = base + frac * span
+            speed = _format_bytes_speed(d.get("speed"))
+            eta = _format_eta(d.get("eta"))
+            filename = Path(d.get("filename") or "").name
+            on_progress(pct, f"{prefix}Downloading {filename}", speed, eta)
+        elif status == "finished":
+            fname = d.get("filename")
+            if fname:
+                downloaded_files.append(Path(fname))
+            on_progress(base + span, f"{prefix}Processing media...", "", "")
+
+    if selected_urls is not None and len(selected_urls) == 0:
+        raise ValueError("No items were selected for download.")
+
+    targets = selected_urls if selected_urls is not None else [url]
+    is_yt_playlist = False if selected_urls is not None else is_youtube_playlist_url(url)
+    ydl_opts: dict = {
+        "outtmpl": str(out_dir / "%(title)s.%(ext)s"),
+        "noplaylist": not is_yt_playlist,
+        "progress_hooks": [hook],
+        "quiet": True,
+        "no_warnings": True,
+        "windowsfilenames": True,
+    }
     if ffmpeg_dir:
         ydl_opts["ffmpeg_location"] = ffmpeg_dir
 
     postprocessors: list[dict] = []
+
     if cfg.mode == "audio":
         ydl_opts["format"] = "bestaudio/best"
         quality = "0" if cfg.audio_quality == "Best" else cfg.audio_quality
@@ -575,157 +564,38 @@ def _build_youtube_ydl_opts(
 
     if postprocessors:
         ydl_opts["postprocessors"] = postprocessors
-    return ydl_opts
-
-
-def _download_youtube(
-    url: str,
-    out_dir: Path,
-    cfg: AppConfig,
-    ffmpeg_dir: str | None,
-    on_progress: ProgressCallback,
-    on_log: LogCallback,
-    cancel_event: threading.Event,
-    selected_urls: list[str] | None = None,
-) -> list[Path]:
-    if selected_urls is not None and len(selected_urls) == 0:
-        raise ValueError("No items were selected for download.")
 
     on_progress(2.0, "Fetching YouTube stream info...", "", "")
-
-    is_yt_playlist = False if selected_urls is not None else is_youtube_playlist_url(url)
     if selected_urls is not None:
-        targets = list(selected_urls)
-        noplaylist_flag = True
         kind_label = f"selected playlist items ({len(targets)})"
-    elif is_yt_playlist:
-        expanded = _expand_youtube_playlist_urls(url)
-        if len(expanded) > 1:
-            targets = expanded
-            noplaylist_flag = True
-            kind_label = f"playlist ({len(targets)} items)"
-        else:
-            targets = [url]
-            noplaylist_flag = False
-            kind_label = "playlist"
     else:
-        targets = [url]
-        noplaylist_flag = True
-        kind_label = "single media"
-
+        kind_label = "playlist" if is_yt_playlist else "single media"
     on_log(
         f"Detected YouTube {kind_label}; starting download ({cfg.mode}, "
         f"{cfg.video_format if cfg.mode == 'video' else cfg.audio_format})"
     )
 
-    total = len(targets)
-    needs_transcode = cfg.mode == "video" and (
-        cfg.codec in ("h264", "h265") or cfg.compression_crf != 23
-    )
-    dl_span = 90.0 if needs_transcode else 99.0
+    final_outputs: list[Path] = []
 
-    prog_lock = threading.Lock()
-    item_fracs = [0.0] * total
-    item_speeds: dict[int, float] = {}
-    item_etas: dict[int, float] = {}
-    done_count = 0
-    per_item_outputs: list[list[Path]] = [[] for _ in range(total)]
+    def pp_hook(d: dict) -> None:
+        if d.get("status") == "finished":
+            fp = d.get("info_dict", {}).get("filepath")
+            if fp:
+                final_outputs.append(Path(fp))
 
-    def _run_one(item_idx: int, target_u: str) -> None:
-        nonlocal done_count
-        if cancel_event.is_set():
-            raise DownloadCancelled("Cancelled by user.")
+    ydl_opts["postprocessor_hooks"] = [pp_hook]
 
-        local_downloaded: list[Path] = []
-        local_final: list[Path] = []
-        prefix = f"[{item_idx + 1}/{total}] " if total > 1 else ""
-
-        def hook(d: dict) -> None:
+    item_progress_state["total"] = len(targets)
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        for idx, target_u in enumerate(targets, start=1):
             if cancel_event.is_set():
                 raise DownloadCancelled("Cancelled by user.")
-            status = d.get("status")
-            if status == "downloading":
-                total_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                done_b = d.get("downloaded_bytes") or 0
-                frac = (done_b / total_b) if total_b > 0 else 0.0
-                spd = float(d.get("speed") or 0.0)
-                eta = d.get("eta")
-                filename = Path(d.get("filename") or "").name
-                with prog_lock:
-                    item_fracs[item_idx] = min(0.98, max(item_fracs[item_idx], frac * 0.98))
-                    if spd > 0:
-                        item_speeds[item_idx] = spd
-                    else:
-                        item_speeds.pop(item_idx, None)
-                    if eta is not None:
-                        item_etas[item_idx] = float(eta)
-                    else:
-                        item_etas.pop(item_idx, None)
-                    pct = 2.0 + (sum(item_fracs) / total) * (dl_span - 2.0)
-                    agg_speed = _format_bytes_speed(sum(item_speeds.values()) or None)
-                    max_eta = max(item_etas.values()) if item_etas else None
-                    eta_str = _format_eta(max_eta)
-                    label = (
-                        f"[{done_count}/{total}] Downloading {filename}"
-                        if total > 1
-                        else f"{prefix}Downloading {filename}"
-                    )
-                on_progress(pct, label, agg_speed, eta_str)
-            elif status == "finished":
-                fname = d.get("filename")
-                if fname:
-                    local_downloaded.append(Path(fname))
-                with prog_lock:
-                    item_fracs[item_idx] = max(item_fracs[item_idx], 0.98)
-                    item_speeds.pop(item_idx, None)
-                    item_etas.pop(item_idx, None)
-                    pct = 2.0 + (sum(item_fracs) / total) * (dl_span - 2.0)
-                    label = (
-                        f"[{done_count}/{total}] Processing media..."
-                        if total > 1
-                        else f"{prefix}Processing media..."
-                    )
-                on_progress(pct, label, "", "")
-
-        def pp_hook(d: dict) -> None:
-            if d.get("status") == "finished":
-                fp = d.get("info_dict", {}).get("filepath")
-                if fp:
-                    local_final.append(Path(fp))
-
-        ydl_opts = _build_youtube_ydl_opts(out_dir, cfg, ffmpeg_dir, noplaylist=noplaylist_flag)
-        ydl_opts["progress_hooks"] = [hook]
-        ydl_opts["postprocessor_hooks"] = [pp_hook]
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            item_progress_state["idx"] = idx
             info = ydl.extract_info(target_u, download=True)
-            _collect_paths_from_info(info, local_final)
-
-        with prog_lock:
-            done_count += 1
-            item_fracs[item_idx] = 1.0
-            item_speeds.pop(item_idx, None)
-            item_etas.pop(item_idx, None)
-            pct = 2.0 + (sum(item_fracs) / total) * (dl_span - 2.0)
-        if total > 1:
-            on_progress(pct, f"[{done_count}/{total}] Completed item", "", "")
-
-        per_item_outputs[item_idx] = local_final or local_downloaded
-
-    if total == 1:
-        _run_one(0, targets[0])
-    else:
-        workers = min(_MAX_CONCURRENT_ITEMS, total)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_run_one, idx, u) for idx, u in enumerate(targets)]
-            for fut in as_completed(futures):
-                fut.result()
-
-    candidates: list[Path] = []
-    for sub in per_item_outputs:
-        candidates.extend(sub)
+            _collect_paths_from_info(info, final_outputs)
 
     # Also resolve merged extension variants if Merger kept a different container
+    candidates = final_outputs or downloaded_files
     resolved: list[Path] = []
     for p in candidates:
         if p.exists():
@@ -834,56 +704,48 @@ def _score_spotify_candidate(track: SpotifyTrack, entry: dict) -> float | None:
     return score
 
 
-def _get_thread_search_ydl() -> yt_dlp.YoutubeDL:
-    ydl = getattr(_SEARCH_YDL_LOCAL, "ydl", None)
-    if ydl is None:
-        search_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": True,
-            "skip_download": True,
-            "socket_timeout": 15,
-        }
-        ydl = yt_dlp.YoutubeDL(search_opts)
-        _SEARCH_YDL_LOCAL.ydl = ydl
-    return ydl
-
-
 def _find_strict_spotify_url(track: SpotifyTrack, cancel_event: threading.Event) -> str | None:
     """Search YouTube and return the best strictly-verified match URL, or None."""
     queries = []
     if track.primary_artist:
-        queries.append(f"ytsearch6:{track.primary_artist} - {track.title} Topic")
-        queries.append(f"ytsearch6:{track.primary_artist} - {track.title}")
+        queries.append(f"ytsearch10:{track.primary_artist} - {track.title} Topic")
+        queries.append(f"ytsearch8:{track.primary_artist} - {track.title}")
     else:
-        queries.append(f"ytsearch8:{track.title}")
+        queries.append(f"ytsearch10:{track.title}")
+
+    search_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+    }
 
     best_score = -1.0
     best_url: str | None = None
-    ydl = _get_thread_search_ydl()
 
-    for q in queries:
-        if cancel_event.is_set():
-            raise DownloadCancelled("Cancelled by user.")
-        try:
-            res = ydl.extract_info(q, download=False)
-        except Exception:
-            continue
-        entries = (res or {}).get("entries") or []
-        for entry in entries:
-            if not isinstance(entry, dict):
+    with yt_dlp.YoutubeDL(search_opts) as ydl:
+        for q in queries:
+            if cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user.")
+            try:
+                res = ydl.extract_info(q, download=False)
+            except Exception:
                 continue
-            sc = _score_spotify_candidate(track, entry)
-            if sc is not None and sc > best_score:
-                vid_url = entry.get("url") or entry.get("webpage_url")
-                if vid_url and not str(vid_url).startswith("http"):
-                    vid_url = f"https://www.youtube.com/watch?v={vid_url}"
-                if vid_url:
-                    best_score = sc
-                    best_url = str(vid_url)
-        # If we already found a strong Topic match, no need to run fallback query
-        if best_score >= 120.0:
-            break
+            entries = (res or {}).get("entries") or []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                sc = _score_spotify_candidate(track, entry)
+                if sc is not None and sc > best_score:
+                    vid_url = entry.get("url") or entry.get("webpage_url")
+                    if vid_url and not str(vid_url).startswith("http"):
+                        vid_url = f"https://www.youtube.com/watch?v={vid_url}"
+                    if vid_url:
+                        best_score = sc
+                        best_url = str(vid_url)
+            # If we already found a strong Topic match, no need to run fallback query
+            if best_score >= 120.0:
+                break
 
     return best_url
 
@@ -923,90 +785,47 @@ def _download_spotify(
     )
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Deduplicate filenames so parallel track workers never collide on temp or output files
-    seen_names: dict[str, int] = {}
-    unique_names: list[str] = []
-    for track in tracks:
-        base = _sanitize_filename(track.display_name)
-        count = seen_names.get(base, 0) + 1
-        seen_names[base] = count
-        unique_names.append(base if count == 1 else f"{base} ({count})")
-
     quality = "0" if cfg.audio_quality == "Best" else cfg.audio_quality
-    prog_lock = threading.Lock()
-    track_fracs = [0.0] * total_tracks
-    track_speeds: dict[int, float] = {}
-    track_etas: dict[int, float] = {}
-    completed_count = 0
-    skipped_count = 0
-    ordered_results: list[Path | None] = [None] * total_tracks
+    saved_files: list[Path] = []
+    skipped = 0
 
-    def _emit_spotify_progress(status_text: str, include_speed: bool = True) -> None:
-        with prog_lock:
-            pct = 2.0 + (sum(track_fracs) / total_tracks) * 97.0
-            agg_speed = (
-                _format_bytes_speed(sum(track_speeds.values()) or None)
-                if include_speed
-                else ""
-            )
-            max_eta = max(track_etas.values()) if (include_speed and track_etas) else None
-            eta_str = _format_eta(max_eta)
-        on_progress(pct, status_text, agg_speed, eta_str)
-
-    def _process_track(idx_zero: int, track: SpotifyTrack, safe_name: str) -> None:
-        nonlocal completed_count, skipped_count
+    for idx, track in enumerate(tracks, start=1):
         if cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user.")
 
-        idx = idx_zero + 1
-        if cfg.strict_spotify_match:
-            _emit_spotify_progress(
-                f"[{idx}/{total_tracks}] Verifying match: {track.display_name}",
-                include_speed=False,
-            )
-            target_url = _find_strict_spotify_url(track, cancel_event)
-            if not target_url:
-                with prog_lock:
-                    skipped_count += 1
-                    completed_count += 1
-                    track_fracs[idx_zero] = 1.0
-                on_log(f"Skipped (no exact artist/title match): {track.display_name}")
-                _emit_spotify_progress(
-                    f"[{completed_count}/{total_tracks}] Skipped: {track.display_name}",
-                    include_speed=False,
-                )
-                return
-            with prog_lock:
-                track_fracs[idx_zero] = max(track_fracs[idx_zero], 0.12)
-        else:
-            target_url = track.search_query
+        base_pct = ((idx - 1) / total_tracks) * 100.0
+        span = 100.0 / total_tracks
+        safe_name = _sanitize_filename(track.display_name)
 
         def hook(d: dict) -> None:
             if cancel_event.is_set():
                 raise DownloadCancelled("Cancelled by user.")
-            status = d.get("status")
-            if status == "downloading":
-                total_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                done_b = d.get("downloaded_bytes") or 0
-                frac = (done_b / total_b) if total_b > 0 else 0.0
-                spd = float(d.get("speed") or 0.0)
-                eta = d.get("eta")
-                with prog_lock:
-                    track_fracs[idx_zero] = max(track_fracs[idx_zero], 0.12 + frac * 0.78)
-                    if spd > 0:
-                        track_speeds[idx_zero] = spd
-                    else:
-                        track_speeds.pop(idx_zero, None)
-                    if eta is not None:
-                        track_etas[idx_zero] = float(eta)
-                    else:
-                        track_etas.pop(idx_zero, None)
-                _emit_spotify_progress(f"[{idx}/{total_tracks}] {track.display_name}")
-            elif status == "finished":
-                with prog_lock:
-                    track_fracs[idx_zero] = max(track_fracs[idx_zero], 0.90)
-                    track_speeds.pop(idx_zero, None)
-                    track_etas.pop(idx_zero, None)
+            if d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                done = d.get("downloaded_bytes") or 0
+                frac = (done / total) if total > 0 else 0.0
+                pct = base_pct + frac * span * 0.9
+                on_progress(
+                    pct,
+                    f"[{idx}/{total_tracks}] {track.display_name}",
+                    _format_bytes_speed(d.get("speed")),
+                    _format_eta(d.get("eta")),
+                )
+
+        if cfg.strict_spotify_match:
+            on_progress(
+                base_pct,
+                f"[{idx}/{total_tracks}] Verifying match: {track.display_name}",
+                "",
+                "",
+            )
+            target_url = _find_strict_spotify_url(track, cancel_event)
+            if not target_url:
+                skipped += 1
+                on_log(f"Skipped (no exact artist/title match): {track.display_name}")
+                continue
+        else:
+            target_url = track.search_query
 
         postprocessors: list[dict] = [
             {
@@ -1020,58 +839,33 @@ def _download_spotify(
         if cfg.embed_thumbnail and cfg.audio_format in ("mp3", "m4a", "flac", "opus"):
             postprocessors.append({"key": "EmbedThumbnail"})
 
-        ydl_opts = _fast_ydl_base_opts()
-        ydl_opts.update(
-            {
-                "format": "bestaudio/best",
-                "outtmpl": str(target_dir / f"{safe_name}.%(ext)s"),
-                "progress_hooks": [hook],
-                "postprocessors": postprocessors,
-                "writethumbnail": cfg.embed_thumbnail,
-            }
-        )
+        ydl_opts: dict = {
+            "format": "bestaudio/best",
+            "outtmpl": str(target_dir / f"{safe_name}.%(ext)s"),
+            "progress_hooks": [hook],
+            "postprocessors": postprocessors,
+            "writethumbnail": cfg.embed_thumbnail,
+            "quiet": True,
+            "no_warnings": True,
+            "windowsfilenames": True,
+        }
         if not cfg.strict_spotify_match:
             ydl_opts["default_search"] = "ytsearch1"
         if ffmpeg_dir:
             ydl_opts["ffmpeg_location"] = ffmpeg_dir
 
-        _emit_spotify_progress(
-            f"[{idx}/{total_tracks}] Downloading: {track.display_name}",
-            include_speed=False,
-        )
+        on_progress(base_pct, f"[{idx}/{total_tracks}] Downloading: {track.display_name}", "", "")
         on_log(f"Downloading Spotify track {idx}/{total_tracks}: {track.display_name}")
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([target_url])
 
         expected = target_dir / f"{safe_name}.{cfg.audio_format}"
-        with prog_lock:
-            completed_count += 1
-            track_fracs[idx_zero] = 1.0
-            track_speeds.pop(idx_zero, None)
-            track_etas.pop(idx_zero, None)
-            if expected.exists():
-                ordered_results[idx_zero] = expected
-        _emit_spotify_progress(
-            f"[{completed_count}/{total_tracks}] Saved: {track.display_name}",
-            include_speed=False,
-        )
+        if expected.exists():
+            saved_files.append(expected)
 
-    if total_tracks == 1:
-        _process_track(0, tracks[0], unique_names[0])
-    else:
-        workers = min(_MAX_CONCURRENT_ITEMS, total_tracks)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                pool.submit(_process_track, i, trk, uname)
-                for i, (trk, uname) in enumerate(zip(tracks, unique_names))
-            ]
-            for fut in as_completed(futures):
-                fut.result()
-
-    saved_files = [p for p in ordered_results if p is not None]
     summary = f"Completed {len(saved_files)}/{total_tracks} track(s)"
-    if skipped_count:
-        summary += f" ({skipped_count} skipped)"
+    if skipped:
+        summary += f" ({skipped} skipped)"
     on_progress(100.0, summary, "", "")
     return saved_files

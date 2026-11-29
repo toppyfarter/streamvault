@@ -247,25 +247,35 @@ def _locate_source_root(extract_dir: Path) -> Path:
     raise RuntimeError("Downloaded repository archive does not contain StreamVault Python sources.")
 
 
+def _ffmpeg_cache_dir() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "StreamVault" / "cache" / "bin"
+
+
 def _seed_existing_ffmpeg(src_dir: Path) -> None:
-    """Copy already-available ffmpeg/ffprobe into src_dir/bin to speed up silent builds."""
+    """Copy already-available or cached ffmpeg/ffprobe into src_dir/bin to speed up silent builds."""
     bin_dir = src_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     meipass = Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "_MEIPASS", None) else None
+    cache_dir = _ffmpeg_cache_dir()
 
     for tool in ("ffmpeg", "ffprobe"):
         exe_name = f"{tool}.exe" if os.name == "nt" else tool
         dst = bin_dir / exe_name
-        if dst.is_file():
+        if dst.is_file() and dst.stat().st_size >= 100 * 1024:
             continue
         candidates: list[Path] = []
         if meipass:
             candidates.append(meipass / exe_name)
+        candidates.append(cache_dir / exe_name)
         found = find_binary(tool)
         if found:
             candidates.append(Path(found))
         for cand in candidates:
-            if cand.is_file():
+            if cand.is_file() and cand.stat().st_size >= 100 * 1024:
                 try:
                     shutil.copy2(cand, dst)
                     break
@@ -338,32 +348,49 @@ def _ensure_python_deps(
     need_pyinstaller: bool,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> None:
-    modules = "PySide6, yt_dlp, requests, mutagen, PIL"
-    if need_pyinstaller:
-        modules = "PyInstaller, " + modules
+    check_script = (
+        "import importlib.util, sys; "
+        "pairs = [('PySide6','PySide6>=6.7.0'),('yt_dlp','yt-dlp>=2024.8.0'),"
+        "('requests','requests>=2.31.0'),('mutagen','mutagen>=1.47.0'),('PIL','pillow>=10.0.0')]; "
+        + ("pairs.append(('PyInstaller','pyinstaller')); " if need_pyinstaller else "")
+        + "missing = [pkg for mod, pkg in pairs if importlib.util.find_spec(mod) is None]; "
+        "print('\\n'.join(missing)); "
+        "sys.exit(0 if not missing else 1)"
+    )
 
-    check_code, _ = _run_silent_command(
-        [python_exe, "-c", f"import {modules}"],
+    check_code, missing_out = _run_silent_command(
+        [python_exe, "-c", check_script],
         cwd=src_dir,
         is_cancelled=is_cancelled,
     )
     if check_code == 0:
         return
 
-    pip_cmd = [
+    missing_pkgs = [line.strip() for line in missing_out.splitlines() if line.strip()]
+    cache_dir = _ffmpeg_cache_dir().parent / "pip"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    install_cmd = [
         python_exe,
         "-m",
         "pip",
         "install",
         "--quiet",
+        "--prefer-binary",
         "--disable-pip-version-check",
+        "--no-input",
+        "--cache-dir",
+        str(cache_dir),
     ]
     req_file = src_dir / "requirements.txt"
-    if req_file.is_file():
-        pip_cmd.extend(["-r", str(req_file)])
-    if need_pyinstaller:
-        pip_cmd.append("pyinstaller")
-    rc, out = _run_silent_command(pip_cmd, cwd=src_dir, is_cancelled=is_cancelled)
+    expected_total = 6 if need_pyinstaller else 5
+    if (not missing_pkgs or len(missing_pkgs) == expected_total) and req_file.is_file():
+        install_cmd.extend(["-r", str(req_file)])
+        if need_pyinstaller:
+            install_cmd.append("pyinstaller")
+    else:
+        install_cmd.extend(missing_pkgs)
+
+    rc, out = _run_silent_command(install_cmd, cwd=src_dir, is_cancelled=is_cancelled)
     if rc != 0:
         raise RuntimeError(f"Failed to install Python dependencies:\n{out[-400:]}")
 
@@ -378,24 +405,25 @@ def download_source_and_build(
     work_dir = Path(tempfile.mkdtemp(prefix="sv_main_src_"))
     try:
         zip_path = work_dir / "main.zip"
-        with requests.get(
-            release.download_url,
-            headers={"User-Agent": HEADERS["User-Agent"], "Cache-Control": "no-cache"},
-            stream=True,
-            timeout=60,
-        ) as r:
-            r.raise_for_status()
-            total = int(r.headers.get("content-length") or release.size_bytes or 0)
-            done = 0
-            with open(zip_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1024 * 64):
-                    if is_cancelled and is_cancelled():
-                        raise InterruptedError("Cancelled")
-                    if chunk:
-                        f.write(chunk)
-                        done += len(chunk)
-                        if on_progress:
-                            on_progress(done, total)
+        with requests.Session() as sess:
+            with sess.get(
+                release.download_url,
+                headers={"User-Agent": HEADERS["User-Agent"], "Cache-Control": "no-cache"},
+                stream=True,
+                timeout=(10, 60),
+            ) as r:
+                r.raise_for_status()
+                total = int(r.headers.get("content-length") or release.size_bytes or 0)
+                done = 0
+                with open(zip_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 512):
+                        if is_cancelled and is_cancelled():
+                            raise InterruptedError("Cancelled")
+                        if chunk:
+                            f.write(chunk)
+                            done += len(chunk)
+                            if on_progress:
+                                on_progress(done, total)
 
         if on_stage:
             on_stage("upd_extracting")
@@ -438,16 +466,22 @@ def download_source_and_build(
             raise RuntimeError("build.py was not found in the main branch Python sources.")
 
         rc, out = _run_silent_command(
-            [python_exe, str(src_dir / "build.py"), "--silent"],
+            [python_exe, str(src_dir / "build.py"), "--silent", "--skip-deps"],
             cwd=src_dir,
             is_cancelled=is_cancelled,
         )
-        if rc != 0 and "unrecognized arguments: --silent" in out:
+        if rc != 0 and "unrecognized arguments" in out:
             rc, out = _run_silent_command(
-                [python_exe, str(src_dir / "build.py")],
+                [python_exe, str(src_dir / "build.py"), "--silent"],
                 cwd=src_dir,
                 is_cancelled=is_cancelled,
             )
+            if rc != 0 and "unrecognized arguments: --silent" in out:
+                rc, out = _run_silent_command(
+                    [python_exe, str(src_dir / "build.py")],
+                    cwd=src_dir,
+                    is_cancelled=is_cancelled,
+                )
         if rc != 0:
             raise RuntimeError(f"Silent build failed (exit {rc}):\n{out[-400:]}")
 

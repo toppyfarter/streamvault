@@ -1,0 +1,5 @@
+{
+  "name": "StreamVault",
+  "description": "Spotify & YouTube media downloader with Windows 11 Fluent UI, FFmpeg conversion, playlist selection, and 31-language support.",
+  "requestFramePermissions": []
+}

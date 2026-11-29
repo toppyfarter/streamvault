@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from typing import List
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 SPOTIFY_URL_RE = re.compile(
     r"https?://open\.spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)"
@@ -17,6 +19,19 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     )
 }
+_THREAD_LOCAL = threading.local()
+
+
+def _get_session() -> requests.Session:
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(HEADERS)
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _THREAD_LOCAL.session = sess
+    return sess
 
 
 @dataclass
@@ -78,7 +93,7 @@ def _extract_next_data(html: str) -> dict | None:
 
 def _parse_embed_entity(kind: str, item_id: str) -> SpotifyCollection:
     embed_url = f"https://open.spotify.com/embed/{kind}/{item_id}"
-    resp = requests.get(embed_url, headers=HEADERS, timeout=15)
+    resp = _get_session().get(embed_url, timeout=(8, 15))
     resp.raise_for_status()
     data = _extract_next_data(resp.text)
     if not data:

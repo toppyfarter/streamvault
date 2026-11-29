@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ctypes
 import math
-import re
 import sys
 from typing import Literal
 
@@ -23,12 +22,10 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QIcon,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -139,529 +136,175 @@ def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
     )
 
 
-# Official Lucide icon (24x24 viewBox) selected from github.com/lucide-icons/lucide
-APP_ICON_NAME = "hard-drive-download"
-
-# Exact SVG primitives sourced from github.com/lucide-icons/lucide (icons/*.svg)
-LUCIDE_ICONS: dict[str, list[tuple]] = {
-    "hard-drive-download": [
-        ("path", "M10 18h.01"),
-        ("path", "M12 2v8"),
-        ("path", "m15 7-3 3-3-3"),
-        ("path", "M6 18h.01"),
-        ("rect", 2.0, 14.0, 20.0, 8.0, 2.0),
-    ],
-    "cloud-download": [
-        ("path", "M12 21v-8"),
-        ("path", "M5 16.748A7 7 0 1115.71 9h1.79a4.5 4.5 0 011.5 8.742"),
-        ("path", "m9 18 3 3 3-3"),
-    ],
-    "download": [
-        ("path", "M12 15V3"),
-        ("path", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"),
-        ("path", "m7 10 5 5 5-5"),
-    ],
-    "clock-arrow-down": [
-        ("path", "M12 6v6l2.422 1.211"),
-        ("path", "m18 21-3-3"),
-        ("path", "m21 18-3 3v-6"),
-        ("path", "M21.83 13.849a10 10 0 10-8.565 8.073"),
-    ],
-    "clock": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "M12 6v6l4 2"),
-    ],
-    "rotate-ccw": [
-        ("path", "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"),
-        ("path", "M3 3v5h5"),
-    ],
-    "settings": [
-        (
-            "path",
-            "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 "
-            "2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 "
-            "2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 "
-            "2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 "
-            "2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831"
-            "A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
-        ),
-        ("circle", 12.0, 12.0, 3.0),
-    ],
-    "menu": [
-        ("path", "M4 5h16"),
-        ("path", "M4 12h16"),
-        ("path", "M4 19h16"),
-    ],
-    "link": [
-        ("path", "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"),
-        ("path", "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"),
-    ],
-    "clipboard-paste": [
-        ("path", "M12 14h8"),
-        ("path", "M16 4h2a2 2 0 012 2v2.37"),
-        ("path", "m17 17 3-3-3-3"),
-        ("path", "M8 4H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2v-.37"),
-        ("rect", 8.0, 2.0, 8.0, 4.0, 1.0),
-    ],
-    "search": [
-        ("path", "m21 21-4.34-4.34"),
-        ("circle", 11.0, 11.0, 8.0),
-    ],
-    "folder": [
-        ("path", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"),
-    ],
-    "folder-open": [
-        ("path", "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"),
-    ],
-    "external-link": [
-        ("path", "M15 3h6v6"),
-        ("path", "M10 14 21 3"),
-        ("path", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"),
-    ],
-    "film": [
-        ("rect", 3.0, 3.0, 18.0, 18.0, 2.0),
-        ("path", "M7 3v18"),
-        ("path", "M3 7.5h4"),
-        ("path", "M3 12h18"),
-        ("path", "M3 16.5h4"),
-        ("path", "M17 3v18"),
-        ("path", "M17 7.5h4"),
-        ("path", "M17 16.5h4"),
-    ],
-    "audio-lines": [
-        ("path", "M2 10v3"),
-        ("path", "M6 6v11"),
-        ("path", "M10 3v18"),
-        ("path", "M14 8v7"),
-        ("path", "M18 5v13"),
-        ("path", "M22 10v3"),
-    ],
-    "sliders-horizontal": [
-        ("path", "M10 5H3"),
-        ("path", "M12 19H3"),
-        ("path", "M14 3v4"),
-        ("path", "M16 17v4"),
-        ("path", "M21 12h-9"),
-        ("path", "M21 19h-5"),
-        ("path", "M21 5h-7"),
-        ("path", "M8 10v4"),
-        ("path", "M8 12H3"),
-    ],
-    "check": [
-        ("path", "M20 6 9 17l-5-5"),
-    ],
-    "circle-check": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "m16 9-5.5 5.5L8 12"),
-    ],
-    "x": [
-        ("path", "M18 6 6 18"),
-        ("path", "m6 6 12 12"),
-    ],
-    "circle-x": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "m15 9-6 6"),
-        ("path", "m9 9 6 6"),
-    ],
-    "chevron-down": [
-        ("path", "m6 9 6 6 6-6"),
-    ],
-    "chevron-up": [
-        ("path", "m18 15-6-6-6 6"),
-    ],
-    "info": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "M12 16v-4"),
-        ("path", "M12 8h.01"),
-    ],
-    "moon": [
-        ("path", "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"),
-    ],
-    "sun": [
-        ("circle", 12.0, 12.0, 4.0),
-        ("path", "M12 2v2"),
-        ("path", "M12 20v2"),
-        ("path", "m4.93 4.93 1.41 1.41"),
-        ("path", "m17.66 17.66 1.41 1.41"),
-        ("path", "M2 12h2"),
-        ("path", "M20 12h2"),
-        ("path", "m6.34 17.66-1.41 1.41"),
-        ("path", "m19.07 4.93-1.41 1.41"),
-    ],
-    "globe": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"),
-        ("path", "M2 12h20"),
-    ],
-    "trash": [
-        ("path", "M10 11v6"),
-        ("path", "M14 11v6"),
-        ("path", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"),
-        ("path", "M3 6h18"),
-        ("path", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"),
-    ],
-    "shield-check": [
-        ("path", "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"),
-        ("path", "m9 12 2 2 4-4"),
-    ],
-    "refresh-cw": [
-        ("path", "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"),
-        ("path", "M21 3v5h-5"),
-        ("path", "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"),
-        ("path", "M8 16H3v5"),
-    ],
-    "wrench": [
-        ("path", "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"),
-    ],
-    "disc-3": [
-        ("circle", 12.0, 12.0, 10.0),
-        ("path", "M6 12c0-1.7.7-3.2 1.8-4.2"),
-        ("circle", 12.0, 12.0, 2.0),
-        ("path", "M18 12c0 1.7-.7 3.2-1.8 4.2"),
-    ],
-}
-
-_LUCIDE_ALIASES: dict[str, str] = {
-    "history": "clock-arrow-down",
-    "paste": "clipboard-paste",
-    "external": "external-link",
-    "video": "film",
-    "audio": "audio-lines",
-    "sliders": "sliders-horizontal",
-    "close": "x",
-    "chevron_down": "chevron-down",
-    "chevron_up": "chevron-up",
-    "repair": "wrench",
-}
-
-_SVG_NUM_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
-_LUCIDE_PATH_CACHE: dict[str, list[tuple[QPainterPath, bool]]] = {}
-
-
-def _svg_read_num(d: str, idx: int) -> tuple[float, int]:
-    while idx < len(d) and d[idx] in " \t\r\n,":
-        idx += 1
-    m = _SVG_NUM_RE.match(d, idx)
-    if not m:
-        raise ValueError(f"Invalid SVG path number at {idx}: {d!r}")
-    return float(m.group(0)), m.end()
-
-
-def _svg_read_flag(d: str, idx: int) -> tuple[int, int]:
-    while idx < len(d) and d[idx] in " \t\r\n,":
-        idx += 1
-    if idx >= len(d) or d[idx] not in "01":
-        raise ValueError(f"Invalid SVG arc flag at {idx}: {d!r}")
-    return int(d[idx]), idx + 1
-
-
-def _append_svg_arc(
-    path: QPainterPath,
-    x1: float,
-    y1: float,
-    rx: float,
-    ry: float,
-    phi_deg: float,
-    fa: int,
-    fs: int,
-    x2: float,
-    y2: float,
-) -> None:
-    if x1 == x2 and y1 == y2:
-        return
-    rx, ry = abs(rx), abs(ry)
-    if rx == 0.0 or ry == 0.0:
-        path.lineTo(x2, y2)
-        return
-
-    phi = math.radians(phi_deg % 360.0)
-    cos_p, sin_p = math.cos(phi), math.sin(phi)
-    dx2 = (x1 - x2) / 2.0
-    dy2 = (y1 - y2) / 2.0
-    x1p = cos_p * dx2 + sin_p * dy2
-    y1p = -sin_p * dx2 + cos_p * dy2
-
-    lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
-    if lam > 1.0:
-        s = math.sqrt(lam)
-        rx *= s
-        ry *= s
-
-    rx2, ry2 = rx * rx, ry * ry
-    x1p2, y1p2 = x1p * x1p, y1p * y1p
-    num = max(0.0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
-    den = rx2 * y1p2 + ry2 * x1p2
-    factor = math.sqrt(num / den) if den != 0.0 else 0.0
-    if fa == fs:
-        factor = -factor
-
-    cxp = factor * (rx * y1p) / ry
-    cyp = factor * -(ry * x1p) / rx
-    cx = cos_p * cxp - sin_p * cyp + (x1 + x2) / 2.0
-    cy = sin_p * cxp + cos_p * cyp + (y1 + y2) / 2.0
-
-    def _vec_ang(ux: float, uy: float, vx: float, vy: float) -> float:
-        dot = ux * vx + uy * vy
-        mag = math.hypot(ux, uy) * math.hypot(vx, vy)
-        ang = math.acos(max(-1.0, min(1.0, dot / mag))) if mag else 0.0
-        return -ang if (ux * vy - uy * vx) < 0.0 else ang
-
-    theta1 = _vec_ang(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry)
-    dtheta = _vec_ang(
-        (x1p - cxp) / rx,
-        (y1p - cyp) / ry,
-        (-x1p - cxp) / rx,
-        (-y1p - cyp) / ry,
-    )
-    if fs == 0 and dtheta > 0.0:
-        dtheta -= 2.0 * math.pi
-    elif fs == 1 and dtheta < 0.0:
-        dtheta += 2.0 * math.pi
-
-    segs = max(1, int(math.ceil(abs(dtheta) / (math.pi / 2.0))))
-    delta = dtheta / segs
-    alpha = (4.0 / 3.0) * math.tan(delta / 4.0)
-
-    for i in range(segs):
-        t1 = theta1 + i * delta
-        t2 = t1 + delta
-        c1, s1 = math.cos(t1), math.sin(t1)
-        c2, s2 = math.cos(t2), math.sin(t2)
-
-        def _map_pt(px: float, py: float) -> QPointF:
-            sx_pt, sy_pt = rx * px, ry * py
-            return QPointF(cx + cos_p * sx_pt - sin_p * sy_pt, cy + sin_p * sx_pt + cos_p * sy_pt)
-
-        cp1 = _map_pt(c1 - alpha * s1, s1 + alpha * c1)
-        cp2 = _map_pt(c2 + alpha * s2, s2 - alpha * c2)
-        end = QPointF(x2, y2) if i == segs - 1 else _map_pt(c2, s2)
-        path.cubicTo(cp1, cp2, end)
-
-
-def _svg_d_to_qpath(d: str) -> QPainterPath:
-    path = QPainterPath()
-    idx, n = 0, len(d)
-    cmd = ""
-    cx = cy = sx = sy = 0.0
-
-    while idx < n:
-        while idx < n and d[idx] in " \t\r\n,":
-            idx += 1
-        if idx >= n:
-            break
-        if d[idx].isalpha():
-            cmd = d[idx]
-            idx += 1
-
-        if cmd in ("Z", "z"):
-            path.closeSubpath()
-            cx, cy = sx, sy
-            continue
-
-        if cmd in ("M", "m"):
-            x, idx = _svg_read_num(d, idx)
-            y, idx = _svg_read_num(d, idx)
-            if cmd == "m":
-                x += cx
-                y += cy
-            cx, cy = x, y
-            sx, sy = x, y
-            path.moveTo(cx, cy)
-            cmd = "L" if cmd == "M" else "l"
-        elif cmd in ("L", "l"):
-            x, idx = _svg_read_num(d, idx)
-            y, idx = _svg_read_num(d, idx)
-            if cmd == "l":
-                x += cx
-                y += cy
-            cx, cy = x, y
-            path.lineTo(cx, cy)
-        elif cmd in ("H", "h"):
-            x, idx = _svg_read_num(d, idx)
-            if cmd == "h":
-                x += cx
-            cx = x
-            path.lineTo(cx, cy)
-        elif cmd in ("V", "v"):
-            y, idx = _svg_read_num(d, idx)
-            if cmd == "v":
-                y += cy
-            cy = y
-            path.lineTo(cx, cy)
-        elif cmd in ("C", "c"):
-            x1, idx = _svg_read_num(d, idx)
-            y1, idx = _svg_read_num(d, idx)
-            x2, idx = _svg_read_num(d, idx)
-            y2, idx = _svg_read_num(d, idx)
-            x, idx = _svg_read_num(d, idx)
-            y, idx = _svg_read_num(d, idx)
-            if cmd == "c":
-                x1 += cx
-                y1 += cy
-                x2 += cx
-                y2 += cy
-                x += cx
-                y += cy
-            path.cubicTo(x1, y1, x2, y2, x, y)
-            cx, cy = x, y
-        elif cmd in ("A", "a"):
-            rx, idx = _svg_read_num(d, idx)
-            ry, idx = _svg_read_num(d, idx)
-            rot, idx = _svg_read_num(d, idx)
-            fa, idx = _svg_read_flag(d, idx)
-            fs, idx = _svg_read_flag(d, idx)
-            x, idx = _svg_read_num(d, idx)
-            y, idx = _svg_read_num(d, idx)
-            if cmd == "a":
-                x += cx
-                y += cy
-            _append_svg_arc(path, cx, cy, rx, ry, rot, fa, fs, x, y)
-            cx, cy = x, y
-    return path
-
-
-def _compile_lucide_icon(name: str) -> list[tuple[QPainterPath, bool]]:
-    key = _LUCIDE_ALIASES.get(name, name)
-    if key in _LUCIDE_PATH_CACHE:
-        return _LUCIDE_PATH_CACHE[key]
-
-    shapes: list[tuple[QPainterPath, bool]] = []
-    for elem in LUCIDE_ICONS.get(key, ()):
-        kind = elem[0]
-        if kind == "path":
-            filled = bool(elem[2]) if len(elem) > 2 else False
-            shapes.append((_svg_d_to_qpath(elem[1]), filled))
-        elif kind == "circle":
-            _, cx, cy, r = elem[:4]
-            filled = bool(elem[4]) if len(elem) > 4 else False
-            p = QPainterPath()
-            p.addEllipse(QPointF(cx, cy), r, r)
-            shapes.append((p, filled))
-        elif kind == "rect":
-            _, x, y, w, h, rx = elem[:6]
-            p = QPainterPath()
-            p.addRoundedRect(QRectF(x, y, w, h), rx, rx)
-            shapes.append((p, False))
-        elif kind == "line":
-            _, x1, y1, x2, y2 = elem[:5]
-            p = QPainterPath()
-            p.moveTo(x1, y1)
-            p.lineTo(x2, y2)
-            shapes.append((p, False))
-
-    _LUCIDE_PATH_CACHE[key] = shapes
-    return shapes
-
-
-def draw_lucide_icon(
+def draw_fluent_icon(
     painter: QPainter,
     name: str,
     rect: QRectF,
     color: QColor,
-    stroke_width: float | None = None,
+    stroke_width: float = 1.6,
 ) -> None:
-    """Draw authentic 24x24 Lucide vector icons at any DPI with crisp rounded strokes."""
-    shapes = _compile_lucide_icon(name)
-    if not shapes:
-        return
-
-    s = min(rect.width(), rect.height())
-    if s <= 0:
-        return
-
-    scale = s / 24.0
-    dx = rect.x() + (rect.width() - s) / 2.0
-    dy = rect.y() + (rect.height() - s) / 2.0
-    effective_sw = stroke_width if stroke_width is not None else max(1.35, s * (2.0 / 24.0))
-
+    """Draw crisp monochrome Windows 11 Fluent vector icons at any DPI."""
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.translate(dx, dy)
-    painter.scale(scale, scale)
+    pen = QPen(color, stroke_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
 
-    pen = QPen(color, effective_sw / scale, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-    for qpath, filled in shapes:
-        if filled:
-            painter.setPen(Qt.NoPen)
+    cx = rect.center().x()
+    cy = rect.center().y()
+    s = min(rect.width(), rect.height())
+    r = s * 0.42
+
+    if name == "download":
+        # Vertical shaft + chevron + bottom tray
+        painter.drawLine(QPointF(cx, cy - r * 0.85), QPointF(cx, cy + r * 0.35))
+        painter.drawLine(QPointF(cx - r * 0.42, cy - r * 0.05), QPointF(cx, cy + r * 0.38))
+        painter.drawLine(QPointF(cx + r * 0.42, cy - r * 0.05), QPointF(cx, cy + r * 0.38))
+        path = QPainterPath()
+        path.moveTo(cx - r * 0.8, cy + r * 0.45)
+        path.lineTo(cx - r * 0.8, cy + r * 0.82)
+        path.lineTo(cx + r * 0.8, cy + r * 0.82)
+        path.lineTo(cx + r * 0.8, cy + r * 0.45)
+        painter.drawPath(path)
+
+    elif name == "history":
+        arc_rect = QRectF(cx - r * 0.82, cy - r * 0.82, r * 1.64, r * 1.64)
+        painter.drawArc(arc_rect, 45 * 16, 275 * 16)
+        # Arrowhead at top-left
+        painter.drawLine(QPointF(cx - r * 0.82, cy - r * 0.3), QPointF(cx - r * 0.82, cy - r * 0.72))
+        painter.drawLine(QPointF(cx - r * 0.42, cy - r * 0.72), QPointF(cx - r * 0.82, cy - r * 0.72))
+        # Clock hands
+        painter.drawLine(QPointF(cx, cy - r * 0.42), QPointF(cx, cy + r * 0.05))
+        painter.drawLine(QPointF(cx, cy + r * 0.05), QPointF(cx + r * 0.35, cy + r * 0.25))
+
+    elif name == "settings":
+        painter.drawEllipse(QPointF(cx, cy), r * 0.34, r * 0.34)
+        outer_r = r * 0.86
+        inner_r = r * 0.64
+        pts: list[QPointF] = []
+        teeth = 8
+        for i in range(teeth * 4):
+            ang = (i * 2.0 * math.pi) / (teeth * 4)
+            rad = outer_r if (i % 4 in (0, 1)) else inner_r
+            pts.append(QPointF(cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
+        path = QPainterPath()
+        path.moveTo(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        path.closeSubpath()
+        painter.drawPath(path)
+
+    elif name == "menu":
+        w = r * 0.85
+        for dy in (-r * 0.5, 0.0, r * 0.5):
+            painter.drawLine(QPointF(cx - w, cy + dy), QPointF(cx + w, cy + dy))
+
+    elif name == "paste":
+        bw, bh = r * 0.72, r * 0.88
+        painter.drawRoundedRect(QRectF(cx - bw, cy - bh + r * 0.14, bw * 2, bh * 1.85 - r * 0.14), 2.5, 2.5)
+        painter.drawRoundedRect(QRectF(cx - r * 0.32, cy - bh - r * 0.04, r * 0.64, r * 0.32), 1.5, 1.5)
+
+    elif name == "search":
+        painter.drawEllipse(QPointF(cx - r * 0.16, cy - r * 0.16), r * 0.54, r * 0.54)
+        painter.drawLine(QPointF(cx + r * 0.24, cy + r * 0.24), QPointF(cx + r * 0.78, cy + r * 0.78))
+
+    elif name == "folder":
+        path = QPainterPath()
+        path.moveTo(cx - r * 0.85, cy - r * 0.6)
+        path.lineTo(cx - r * 0.2, cy - r * 0.6)
+        path.lineTo(cx, cy - r * 0.35)
+        path.lineTo(cx + r * 0.85, cy - r * 0.35)
+        path.lineTo(cx + r * 0.85, cy + r * 0.68)
+        path.lineTo(cx - r * 0.85, cy + r * 0.68)
+        path.closeSubpath()
+        painter.drawPath(path)
+
+    elif name == "video":
+        painter.drawRoundedRect(QRectF(cx - r * 0.86, cy - r * 0.62, r * 1.72, r * 1.24), 2.5, 2.5)
+        tri = QPainterPath()
+        tri.moveTo(cx - r * 0.2, cy - r * 0.28)
+        tri.lineTo(cx + r * 0.36, cy)
+        tri.lineTo(cx - r * 0.2, cy + r * 0.28)
+        tri.closeSubpath()
+        painter.setBrush(color)
+        painter.drawPath(tri)
+
+    elif name == "audio":
+        painter.drawEllipse(QPointF(cx - r * 0.36, cy + r * 0.48), r * 0.24, r * 0.2)
+        painter.drawEllipse(QPointF(cx + r * 0.44, cy + r * 0.34), r * 0.24, r * 0.2)
+        painter.drawLine(QPointF(cx - r * 0.12, cy + r * 0.45), QPointF(cx - r * 0.12, cy - r * 0.55))
+        painter.drawLine(QPointF(cx + r * 0.68, cy + r * 0.31), QPointF(cx + r * 0.68, cy - r * 0.7))
+        painter.drawLine(QPointF(cx - r * 0.12, cy - r * 0.55), QPointF(cx + r * 0.68, cy - r * 0.7))
+
+    elif name == "sliders":
+        for dy, knob_x in ((-r * 0.48, -r * 0.25), (0.0, r * 0.3), (r * 0.48, -r * 0.1)):
+            painter.drawLine(QPointF(cx - r * 0.82, cy + dy), QPointF(cx + r * 0.82, cy + dy))
             painter.setBrush(color)
-        else:
-            painter.setPen(pen)
+            painter.drawEllipse(QPointF(cx + knob_x, cy + dy), r * 0.18, r * 0.18)
             painter.setBrush(Qt.NoBrush)
-        painter.drawPath(qpath)
+
+    elif name == "check":
+        painter.drawLine(QPointF(cx - r * 0.62, cy + r * 0.05), QPointF(cx - r * 0.14, cy + r * 0.52))
+        painter.drawLine(QPointF(cx - r * 0.14, cy + r * 0.52), QPointF(cx + r * 0.68, cy - r * 0.42))
+
+    elif name == "close":
+        d = r * 0.52
+        painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+        painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+
+    elif name == "chevron_down":
+        painter.drawLine(QPointF(cx - r * 0.52, cy - r * 0.2), QPointF(cx, cy + r * 0.32))
+        painter.drawLine(QPointF(cx, cy + r * 0.32), QPointF(cx + r * 0.52, cy - r * 0.2))
+
+    elif name == "chevron_up":
+        painter.drawLine(QPointF(cx - r * 0.52, cy + r * 0.2), QPointF(cx, cy - r * 0.32))
+        painter.drawLine(QPointF(cx, cy - r * 0.32), QPointF(cx + r * 0.52, cy + r * 0.2))
+
+    elif name == "info":
+        painter.drawEllipse(QPointF(cx, cy), r * 0.82, r * 0.82)
+        painter.drawLine(QPointF(cx, cy - r * 0.08), QPointF(cx, cy + r * 0.42))
+        painter.setBrush(color)
+        painter.drawEllipse(QPointF(cx, cy - r * 0.4), r * 0.07, r * 0.07)
+
+    elif name == "moon":
+        path = QPainterPath()
+        path.addEllipse(QPointF(cx, cy), r * 0.78, r * 0.78)
+        cut = QPainterPath()
+        cut.addEllipse(QPointF(cx + r * 0.38, cy - r * 0.28), r * 0.66, r * 0.66)
+        crescent = path.subtracted(cut)
+        painter.drawPath(crescent)
+
+    elif name == "external":
+        painter.drawLine(QPointF(cx - r * 0.1, cy + r * 0.1), QPointF(cx + r * 0.72, cy - r * 0.72))
+        painter.drawLine(QPointF(cx + r * 0.18, cy - r * 0.72), QPointF(cx + r * 0.72, cy - r * 0.72))
+        painter.drawLine(QPointF(cx + r * 0.72, cy - r * 0.72), QPointF(cx + r * 0.72, cy - r * 0.18))
+        p = QPainterPath()
+        p.moveTo(cx - r * 0.1, cy - r * 0.65)
+        p.lineTo(cx - r * 0.72, cy - r * 0.65)
+        p.lineTo(cx - r * 0.72, cy + r * 0.72)
+        p.lineTo(cx + r * 0.65, cy + r * 0.72)
+        p.lineTo(cx + r * 0.65, cy + r * 0.1)
+        painter.drawPath(p)
+
+    elif name == "trash":
+        painter.drawLine(QPointF(cx - r * 0.65, cy - r * 0.45), QPointF(cx + r * 0.65, cy - r * 0.45))
+        painter.drawLine(QPointF(cx - r * 0.25, cy - r * 0.72), QPointF(cx + r * 0.25, cy - r * 0.72))
+        painter.drawRoundedRect(QRectF(cx - r * 0.5, cy - r * 0.45, r, r * 1.18), 2.0, 2.0)
+
+    elif name == "link":
+        painter.drawRoundedRect(QRectF(cx - r * 0.78, cy - r * 0.28, r * 0.9, r * 0.56), 3.0, 3.0)
+        painter.drawRoundedRect(QRectF(cx - r * 0.12, cy - r * 0.28, r * 0.9, r * 0.56), 3.0, 3.0)
+
+    elif name == "globe":
+        painter.drawEllipse(QPointF(cx, cy), r * 0.82, r * 0.82)
+        painter.drawEllipse(QPointF(cx, cy), r * 0.38, r * 0.82)
+        painter.drawLine(QPointF(cx - r * 0.82, cy), QPointF(cx + r * 0.82, cy))
 
     painter.restore()
 
 
-# Backwards compatibility alias
-draw_fluent_icon = draw_lucide_icon
-
-
-def render_app_icon_pixmap(size: int, theme: ThemeMode = "dark") -> QPixmap:
-    """Render StreamVault's Windows 11 Lucide app icon ('hard-drive-download') badge."""
-    pix = QPixmap(size, size)
-    pix.fill(Qt.transparent)
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.Antialiasing, True)
-
-    m = max(1.0, size * 0.04)
-    rect = QRectF(m, m, size - 2.0 * m, size - 2.0 * m)
-    radius = size * 0.24
-
-    grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    if theme == "dark":
-        grad.setColorAt(0.0, QColor("#005FB8"))
-        grad.setColorAt(0.55, QColor("#008AD8"))
-        grad.setColorAt(1.0, QColor("#60CDFF"))
-    else:
-        grad.setColorAt(0.0, QColor("#004B91"))
-        grad.setColorAt(0.55, QColor("#0067C0"))
-        grad.setColorAt(1.0, QColor("#29A8F0"))
-
-    painter.setPen(QPen(QColor(255, 255, 255, 55), max(1.0, size * 0.03)))
-    painter.setBrush(grad)
-    painter.drawRoundedRect(rect, radius, radius)
-
-    pad = size * 0.22
-    icon_rect = QRectF(pad, pad, size - 2.0 * pad, size - 2.0 * pad)
-    draw_lucide_icon(
-        painter,
-        APP_ICON_NAME,
-        icon_rect,
-        QColor("#FFFFFF"),
-        stroke_width=max(1.5, icon_rect.width() * (2.2 / 24.0)),
-    )
-    painter.end()
-    return pix
-
-
-def build_app_icon(theme: ThemeMode = "dark") -> QIcon:
-    """Build multi-resolution QIcon for taskbar, titlebar, and Alt+Tab."""
-    icon = QIcon()
-    for sz in (16, 20, 24, 32, 48, 64, 128, 256):
-        icon.addPixmap(render_app_icon_pixmap(sz, theme))
-    return icon
-
-
-class AppIconBadge(QWidget):
-    """Crisp StreamVault Lucide app icon badge widget."""
-
-    def __init__(self, size: int = 28, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(size, size)
-
-    def paintEvent(self, event) -> None:
-        theme = getattr(self.window(), "theme_mode", "dark")
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        dpr = max(1.0, self.devicePixelRatioF())
-        px = render_app_icon_pixmap(int(round(self.width() * dpr)), theme)
-        px.setDevicePixelRatio(dpr)
-        painter.drawPixmap(0, 0, px)
-
-
 class FluentIconLabel(QWidget):
-    """Standalone vector Lucide icon widget that adapts automatically to theme."""
+    """Standalone vector Fluent icon widget that adapts automatically to theme."""
 
     def __init__(
         self,
@@ -691,7 +334,7 @@ class FluentIconLabel(QWidget):
             color = QColor(p["text_sec"])
         else:
             color = QColor(p["text"])
-        draw_lucide_icon(painter, self._icon_name, QRectF(1, 1, self.width() - 2, self.height() - 2), color)
+        draw_fluent_icon(painter, self._icon_name, QRectF(1, 1, self.width() - 2, self.height() - 2), color)
 
 
 def apply_win11_dwm(widget: QWidget, theme: ThemeMode = "dark") -> None:
@@ -1418,104 +1061,6 @@ class FluentToggle(QCheckBox):
         painter.drawEllipse(QPointF(cx, cy), self._knob_r, self._knob_r)
 
 
-class FluentCheckBox(QCheckBox):
-    """Animated Windows 11 WinUI 3 CheckBox with Lucide 'check' tick."""
-
-    def __init__(self, checked: bool = True, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setChecked(checked)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(20, 20)
-        self._check_t = 1.0 if checked else 0.0
-        self._hover_t = 0.0
-
-        self._check_anim = QPropertyAnimation(self, b"check_t", self)
-        self._check_anim.setDuration(140)
-        self._check_anim.setEasingCurve(QEasingCurve.OutCubic)
-
-        self._hover_anim = QPropertyAnimation(self, b"hover_t", self)
-        self._hover_anim.setDuration(110)
-        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
-
-        self.toggled.connect(self._animate_check)
-
-    def get_check_t(self) -> float:
-        return self._check_t
-
-    def set_check_t(self, value: float) -> None:
-        self._check_t = value
-        self.update()
-
-    check_t = Property(float, get_check_t, set_check_t)
-
-    def get_hover_t(self) -> float:
-        return self._hover_t
-
-    def set_hover_t(self, value: float) -> None:
-        self._hover_t = value
-        self.update()
-
-    hover_t = Property(float, get_hover_t, set_hover_t)
-
-    def _animate_check(self, checked: bool) -> None:
-        self._check_anim.stop()
-        self._check_anim.setStartValue(self._check_t)
-        self._check_anim.setEndValue(1.0 if checked else 0.0)
-        self._check_anim.start()
-
-    def enterEvent(self, event) -> None:
-        if self.isEnabled():
-            self._hover_anim.stop()
-            self._hover_anim.setStartValue(self._hover_t)
-            self._hover_anim.setEndValue(1.0)
-            self._hover_anim.start()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:
-        self._hover_anim.stop()
-        self._hover_anim.setStartValue(self._hover_t)
-        self._hover_anim.setEndValue(0.0)
-        self._hover_anim.start()
-        super().leaveEvent(event)
-
-    def hitButton(self, pos) -> bool:
-        return self.rect().contains(pos)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        theme = getattr(self.window(), "theme_mode", "dark")
-        p = PALETTES[theme]
-
-        off_bg = _lerp_color(QColor(p["input_bg"]), QColor(p["btn_hover"]), self._hover_t)
-        on_bg = _lerp_color(QColor(p["accent"]), QColor(p["accent_hover"]), self._hover_t * 0.65)
-        bg = _lerp_color(off_bg, on_bg, self._check_t)
-
-        off_border = _lerp_color(QColor(p["border_strong"]), QColor(p["text_sec"]), self._hover_t)
-        border = _lerp_color(off_border, on_bg, self._check_t)
-
-        if not self.isEnabled():
-            bg.setAlpha(110)
-            border.setAlpha(110)
-
-        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
-        painter.setPen(QPen(border, 1.35))
-        painter.setBrush(bg)
-        painter.drawRoundedRect(rect, 4.5, 4.5)
-
-        if self._check_t > 0.05:
-            tick_color = QColor(p["accent_text"])
-            tick_color.setAlpha(int(255 * min(1.0, self._check_t)))
-            pad = 3.5 + (1.0 - self._check_t) * 2.0
-            draw_lucide_icon(
-                painter,
-                "check",
-                QRectF(pad, pad, self.width() - 2.0 * pad, self.height() - 2.0 * pad),
-                tick_color,
-                stroke_width=2.1,
-            )
-
-
 class FluentSegmentedControl(QWidget):
     """Windows 11 segmented pill control with smoothly sliding indicator."""
 
@@ -2016,16 +1561,8 @@ class CollapsibleSection(QWidget):
     def isExpanded(self) -> bool:
         return self._expanded
 
-    def refreshHeight(self) -> None:
-        """Ensure expanded collapsible section unlocks maxHeight when inner widgets resize."""
-        if self._expanded and self._height_anim.state() == QPropertyAnimation.Stopped:
-            self.setMaximumHeight(16777215)
-            self.updateGeometry()
-
     def setExpanded(self, expanded: bool, animate: bool = True) -> None:
         if expanded == self._expanded and (not animate or self._height_anim.state() == QPropertyAnimation.Stopped):
-            if expanded:
-                self.refreshHeight()
             return
         self._expanded = expanded
         self._height_anim.stop()
@@ -2429,7 +1966,6 @@ class FluentWindow(QMainWindow):
         super().__init__()
         self.theme_mode: ThemeMode = theme
         self.setWindowTitle(title)
-        self.setWindowIcon(build_app_icon(theme))
         self.setObjectName("RootWindow")
         self.apply_theme(theme)
 
@@ -2438,7 +1974,6 @@ class FluentWindow(QMainWindow):
         app = QApplication.instance()
         if app:
             app.setStyleSheet(build_qss(theme))
-        self.setWindowIcon(build_app_icon(theme))
         apply_win11_dwm(self, theme)
         self.theme_changed.emit(theme)
         self.update()

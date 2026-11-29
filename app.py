@@ -53,10 +53,10 @@ from core.downloader import (
 from core.i18n import LANGUAGES, tr
 from core.spotify_resolver import SpotifyTrack, is_spotify_url
 from core.updater import (
-    ReleaseInfo,
+    MainSourceInfo,
     apply_update_and_restart,
     download_source_and_build,
-    fetch_latest_release,
+    fetch_main_source_info,
     is_newer_version,
 )
 from ui.fluent import (
@@ -156,27 +156,29 @@ class UpdateWorker(QObject):
             )
             self.progress.emit(0, True)
 
-            release: ReleaseInfo | None = fetch_latest_release(
+            source_info: MainSourceInfo | None = fetch_main_source_info(
                 timeout=6.0,
-                include_main_fallback=self.force_repair,
+                allow_unverified_fallback=self.force_repair,
             )
             if self._cancelled:
                 return
 
-            if not release:
+            if not source_info:
                 if self.force_repair:
                     self.failed.emit(tr("en", "upd_no_release"))
                 else:
                     self.up_to_date.emit()
                 return
 
-            if not self.force_repair and not is_newer_version(release.tag, APP_VERSION):
+            if not self.force_repair and not is_newer_version(
+                source_info.version_str or source_info.tag, APP_VERSION
+            ):
                 self.status.emit("upd_uptodate", {})
                 self.progress.emit(100, False)
                 self.up_to_date.emit()
                 return
 
-            self.status.emit("upd_downloading", {"tag": release.tag})
+            self.status.emit("upd_downloading", {"tag": source_info.tag})
             self.progress.emit(0, True)
 
             def _on_prog(done: int, total: int) -> None:
@@ -194,13 +196,14 @@ class UpdateWorker(QObject):
                 self.progress.emit(0, True)
 
             staging, built_name = download_source_and_build(
-                release,
+                source_info,
                 on_progress=_on_prog,
                 on_stage=_on_stage,
                 is_cancelled=lambda: self._cancelled,
             )
             if self._cancelled:
-                staging.unlink(missing_ok=True)
+                if built_name != "source":
+                    staging.unlink(missing_ok=True)
                 return
 
             self.status.emit("upd_installing", {})

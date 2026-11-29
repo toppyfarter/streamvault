@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 APP_NAME = "StreamVault"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.2"
 APP_PUBLISHER = "StreamVault"
 
 
@@ -63,7 +63,6 @@ class AppConfig:
     embed_thumbnail: bool = True
     embed_metadata: bool = True
     download_subtitles: bool = False
-    allow_playlists: bool = True
     strict_spotify_match: bool = True
 
     def __post_init__(self) -> None:

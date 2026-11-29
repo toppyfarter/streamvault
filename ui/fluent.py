@@ -1,5 +1,3 @@
-"""Windows 11 Fluent Design System (WinUI 3) for StreamVault."""
-
 from __future__ import annotations
 
 import ctypes
@@ -297,6 +295,11 @@ def draw_fluent_icon(
         painter.drawRoundedRect(QRectF(cx - r * 0.78, cy - r * 0.28, r * 0.9, r * 0.56), 3.0, 3.0)
         painter.drawRoundedRect(QRectF(cx - r * 0.12, cy - r * 0.28, r * 0.9, r * 0.56), 3.0, 3.0)
 
+    elif name == "globe":
+        painter.drawEllipse(QPointF(cx, cy), r * 0.82, r * 0.82)
+        painter.drawEllipse(QPointF(cx, cy), r * 0.38, r * 0.82)
+        painter.drawLine(QPointF(cx - r * 0.82, cy), QPointF(cx + r * 0.82, cy))
+
     painter.restore()
 
 
@@ -463,6 +466,14 @@ def build_qss(theme: ThemeMode) -> str:
         padding: 4px;
         outline: 0;
     }}
+    QComboBox QAbstractItemView::item {{
+        min-height: 28px;
+        padding: 4px 10px;
+        border-radius: 5px;
+    }}
+    QComboBox QAbstractItemView::item:hover {{
+        background-color: {p['nav_hover']};
+    }}
     QScrollArea {{
         border: none;
         background: transparent;
@@ -496,6 +507,192 @@ class CardDivider(QFrame):
         super().__init__(parent)
         self.setObjectName("CardDivider")
         self.setFixedHeight(1)
+
+
+class FluentComboBox(QComboBox):
+    """Windows 11 ComboBox with smooth hover/open transitions and rotating chevron arrow."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(34)
+
+        self._hover_t = 0.0
+        self._open_t = 0.0
+        self._arrow_angle = 0.0
+        self._content_alpha = 1.0
+
+        self._hover_anim = QPropertyAnimation(self, b"hover_t", self)
+        self._hover_anim.setDuration(130)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._open_anim = QPropertyAnimation(self, b"open_t", self)
+        self._open_anim.setDuration(180)
+        self._open_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._arrow_anim = QPropertyAnimation(self, b"arrow_angle", self)
+        self._arrow_anim.setDuration(200)
+        self._arrow_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._pulse_anim = QPropertyAnimation(self, b"content_alpha", self)
+        self._pulse_anim.setDuration(220)
+        self._pulse_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        self._popup_anim: QPropertyAnimation | None = None
+
+    def get_hover_t(self) -> float:
+        return self._hover_t
+
+    def set_hover_t(self, val: float) -> None:
+        self._hover_t = val
+        self.update()
+
+    hover_t = Property(float, get_hover_t, set_hover_t)
+
+    def get_open_t(self) -> float:
+        return self._open_t
+
+    def set_open_t(self, val: float) -> None:
+        self._open_t = val
+        self.update()
+
+    open_t = Property(float, get_open_t, set_open_t)
+
+    def get_arrow_angle(self) -> float:
+        return self._arrow_angle
+
+    def set_arrow_angle(self, val: float) -> None:
+        self._arrow_angle = val
+        self.update()
+
+    arrow_angle = Property(float, get_arrow_angle, set_arrow_angle)
+
+    def get_content_alpha(self) -> float:
+        return self._content_alpha
+
+    def set_content_alpha(self, val: float) -> None:
+        self._content_alpha = val
+        self.update()
+
+    content_alpha = Property(float, get_content_alpha, set_content_alpha)
+
+    def pulseTransition(self) -> None:
+        """Smoothly fade-pulse text & highlight when combo options change."""
+        self._pulse_anim.stop()
+        self._pulse_anim.setStartValue(0.25)
+        self._pulse_anim.setEndValue(1.0)
+        self._pulse_anim.start()
+
+    def enterEvent(self, event) -> None:
+        if self.isEnabled():
+            self._hover_anim.stop()
+            self._hover_anim.setStartValue(self._hover_t)
+            self._hover_anim.setEndValue(1.0)
+            self._hover_anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(0.0)
+        self._hover_anim.start()
+        super().leaveEvent(event)
+
+    def showPopup(self) -> None:
+        self._arrow_anim.stop()
+        self._arrow_anim.setStartValue(self._arrow_angle)
+        self._arrow_anim.setEndValue(180.0)
+        self._arrow_anim.start()
+
+        self._open_anim.stop()
+        self._open_anim.setStartValue(self._open_t)
+        self._open_anim.setEndValue(1.0)
+        self._open_anim.start()
+
+        super().showPopup()
+
+        popup = self.view().window()
+        if popup and popup is not self.window():
+            popup.setWindowOpacity(0.0)
+            anim = QPropertyAnimation(popup, b"windowOpacity", self)
+            anim.setDuration(140)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._popup_anim = anim
+            anim.start()
+
+    def hidePopup(self) -> None:
+        super().hidePopup()
+        self._arrow_anim.stop()
+        self._arrow_anim.setStartValue(self._arrow_angle)
+        self._arrow_anim.setEndValue(0.0)
+        self._arrow_anim.start()
+
+        self._open_anim.stop()
+        self._open_anim.setStartValue(self._open_t)
+        self._open_anim.setEndValue(0.0)
+        self._open_anim.start()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        theme = getattr(self.window(), "theme_mode", "dark")
+        p = PALETTES[theme]
+        enabled = self.isEnabled()
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        if not enabled:
+            bg = QColor(p["card"])
+            border = QColor(p["border"])
+            fg = QColor(p["text_muted"])
+        else:
+            bg = _lerp_color(QColor(p["btn_bg"]), QColor(p["btn_hover"]), self._hover_t)
+            bg = _lerp_color(bg, QColor(p["card_alt"]), self._open_t * 0.6)
+            border = _lerp_color(QColor(p["btn_border"]), QColor(p["border_highlight"]), self._hover_t)
+            fg = QColor(p["text"])
+
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 6.0, 6.0)
+
+        # Subtle WinUI 3 top specular highlight
+        if enabled:
+            spec = QColor(255, 255, 255, 22 if theme == "dark" else 160)
+            painter.setPen(QPen(spec, 1.0))
+            painter.drawLine(QPointF(7.0, 1.2), QPointF(self.width() - 7.0, 1.2))
+
+        # Accent underline when popup is open
+        if enabled and self._open_t > 0.01:
+            accent = QColor(p["accent"])
+            accent.setAlpha(int(255 * self._open_t))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(accent)
+            painter.drawRoundedRect(
+                QRectF(6.0, self.height() - 2.5, self.width() - 12.0, 2.0),
+                1.0,
+                1.0,
+            )
+
+        # Selected text with pulse opacity
+        text_fg = QColor(fg)
+        text_fg.setAlpha(int(fg.alpha() * self._content_alpha))
+        painter.setPen(text_fg)
+        font = QFont("Segoe UI Variable Text", 10)
+        painter.setFont(font)
+        avail_w = max(10, self.width() - 42)
+        elided = painter.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, avail_w)
+        painter.drawText(QRectF(12.0, 0.0, float(avail_w), float(self.height())), Qt.AlignVCenter | Qt.AlignLeft, elided)
+
+        # Rotating chevron arrow on the right
+        arrow_color = _lerp_color(QColor(p["text_sec"]), QColor(p["accent"]), self._open_t) if enabled else QColor(p["text_muted"])
+        cx = self.width() - 18.0
+        cy = self.height() / 2.0
+        painter.save()
+        painter.translate(cx, cy)
+        painter.rotate(self._arrow_angle)
+        draw_fluent_icon(painter, "chevron_down", QRectF(-6.0, -6.0, 12.0, 12.0), arrow_color, stroke_width=1.65)
+        painter.restore()
 
 
 class FluentCard(QFrame):
@@ -911,6 +1108,12 @@ class FluentSegmentedControl(QWidget):
         self._items.append((label, data, icon_name))
         self._snap_pill()
         self.update()
+
+    def setItemText(self, index: int, label: str) -> None:
+        if 0 <= index < len(self._items):
+            _, data, icon_name = self._items[index]
+            self._items[index] = (label, data, icon_name)
+            self.update()
 
     def currentIndex(self) -> int:
         return self._current_index
@@ -1536,6 +1739,11 @@ class NavRailButton(QPushButton):
 
     def setCompact(self, compact: bool) -> None:
         self._compact = compact
+        self.update()
+
+    def setLabel(self, label: str) -> None:
+        self._label = label
+        self.setToolTip(label)
         self.update()
 
     def enterEvent(self, event) -> None:

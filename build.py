@@ -16,14 +16,7 @@ EXE_EXT = ".exe" if os.name == "nt" else ""
 _MIN_BIN_BYTES = 100 * 1024
 
 FFMPEG_MIRRORS_WIN = [
-    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-]
-FFMPEG_MIRRORS_LINUX = [
-    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
-    "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
 ]
 
 
@@ -85,7 +78,6 @@ def ensure_dependencies(silent: bool = False) -> None:
     if silent:
         cmd.append("--quiet")
 
-    # Install only missing packages; fall back to requirements.txt if all runtime deps are missing
     req_file = ROOT / "requirements.txt"
     if len(missing) == len(required) and req_file.is_file():
         cmd.extend(["-r", str(req_file), "pyinstaller"])

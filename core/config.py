@@ -64,6 +64,7 @@ class AppConfig:
     embed_metadata: bool = True
     download_subtitles: bool = False
     strict_spotify_match: bool = True
+    allow_playlists: bool = False
 
     def __post_init__(self) -> None:
         if not self.download_dir:

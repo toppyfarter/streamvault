@@ -1,11 +1,11 @@
-"""YouTube & Spotify download engine powered by yt-dlp and ffmpeg."""
-
 from __future__ import annotations
 
+import collections
 import os
 import re
 import subprocess
 import threading
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -17,6 +17,25 @@ from core.spotify_resolver import SpotifyTrack, is_spotify_url, resolve_spotify_
 
 ProgressCallback = Callable[[float, str, str, str], None]
 LogCallback = Callable[[str], None]
+
+NOISE_KEYWORDS = (
+    "remix",
+    "cover",
+    "karaoke",
+    "instrumental",
+    "nightcore",
+    "sped up",
+    "slowed",
+    "reverb",
+    "reaction",
+    "tutorial",
+    "live at",
+    "live from",
+    "1 hour",
+    "8d audio",
+    "mashup",
+    "parody",
+)
 
 
 @dataclass
@@ -45,6 +64,25 @@ def _ffmpeg_location_arg() -> str | None:
     if ffmpeg:
         return str(Path(ffmpeg).parent)
     return None
+
+
+def _norm(text: str) -> str:
+    s = unicodedata.normalize("NFKD", text or "")
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.lower()
+    s = re.sub(r"[^\w\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _core_title(title: str) -> str:
+    # Strip trailing/inline featuring or remaster tags for strict core comparison
+    stripped = re.sub(
+        r"\s*[\(\[]\s*(?:feat\.?|ft\.?|with|remaster(?:ed)?|official.*|audio|lyric.*|video)\b[^\)\]]*[\)\]]",
+        "",
+        title or "",
+        flags=re.IGNORECASE,
+    )
+    return _norm(stripped) or _norm(title)
 
 
 def inspect_url(url: str) -> MediaPreview:
@@ -127,6 +165,41 @@ def _build_video_format_selector(cfg: AppConfig) -> str:
     return f"bestvideo[height<={height}]+bestaudio/best[height<={height}]/best"
 
 
+def _probe_duration_seconds(filepath: Path) -> float:
+    ffprobe = find_binary("ffprobe")
+    if not ffprobe:
+        return 0.0
+    try:
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        out = subprocess.check_output(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(filepath),
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+            creationflags=creationflags,
+        )
+        return float(out.strip() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _parse_ffmpeg_time(line: str) -> float | None:
+    m = re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
+    if not m:
+        return None
+    hrs, mins, secs = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return hrs * 3600.0 + mins * 60.0 + secs
+
+
 def _transcode_video_if_needed(
     filepath: Path,
     cfg: AppConfig,
@@ -134,7 +207,7 @@ def _transcode_video_if_needed(
     on_log: LogCallback,
     cancel_event: threading.Event,
 ) -> Path:
-    """Apply H.264/H.265 codec or CRF compression when requested."""
+    """Apply H.264/H.265/VP9 codec or CRF compression when requested."""
     needs_reencode = cfg.codec in ("h264", "h265") or cfg.compression_crf != 23
     if not needs_reencode or not filepath.is_file():
         return filepath
@@ -146,31 +219,69 @@ def _transcode_video_if_needed(
 
     target_ext = f".{cfg.video_format}"
     temp_out = filepath.with_name(f"{filepath.stem}.sv_tmp{target_ext}")
+    duration_sec = _probe_duration_seconds(filepath)
+
+    # Ensure even pixel dimensions & 8-bit 4:2:0 compatibility (fixes 4K/8K Best VP9/AV1 sources)
+    vf_even = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
     if cfg.video_format == "webm":
-        vcodec = "libvpx-vp9" if cfg.codec == "auto" else ("libx265" if cfg.codec == "h265" else "libx264")
+        # WebM only supports VP8/VP9/AV1 — never pass libx264/libx265 or -preset
+        vcodec = "libvpx-vp9"
         acodec = "libopus"
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(filepath),
+            "-vf",
+            vf_even,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            vcodec,
+            "-b:v",
+            "0",
+            "-crf",
+            str(cfg.compression_crf),
+            "-deadline",
+            "good",
+            "-cpu-used",
+            "2",
+            "-row-mt",
+            "1",
+            "-c:a",
+            acodec,
+            "-b:a",
+            "160k",
+            str(temp_out),
+        ]
     else:
         vcodec = "libx265" if cfg.codec == "h265" else "libx264"
         acodec = "aac"
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(filepath),
+            "-vf",
+            vf_even,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            vcodec,
+            "-crf",
+            str(cfg.compression_crf),
+            "-preset",
+            "medium",
+        ]
+        if vcodec == "libx265":
+            cmd += ["-tag:v", "hvc1"]
+        cmd += ["-c:a", acodec, "-b:a", "192k"]
+        if cfg.video_format == "mp4":
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(str(temp_out))
 
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-i",
-        str(filepath),
-        "-c:v",
-        vcodec,
-        "-crf",
-        str(cfg.compression_crf),
-        "-preset",
-        "medium",
-    ]
-    if vcodec == "libx265":
-        cmd += ["-tag:v", "hvc1"]
-    cmd += ["-c:a", acodec, "-b:a", "192k", str(temp_out)]
-
-    on_progress(92.0, f"Optimizing ({vcodec}, CRF {cfg.compression_crf})...", "", "")
+    on_progress(91.0, f"Optimizing ({vcodec}, CRF {cfg.compression_crf})...", "", "")
     on_log(f"Running FFmpeg optimization: {vcodec} CRF={cfg.compression_crf}")
 
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -179,25 +290,57 @@ def _transcode_video_if_needed(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=creationflags,
     )
+
+    # Continuously drain stderr on a reader thread to prevent OS pipe buffer deadlocks
+    stderr_tail: collections.deque[str] = collections.deque(maxlen=40)
+
+    def _drain_stderr() -> None:
+        if not proc.stderr:
+            return
+        for raw_line in proc.stderr:
+            line = raw_line.strip()
+            if line:
+                stderr_tail.append(line)
+                if duration_sec > 0:
+                    t_sec = _parse_ffmpeg_time(line)
+                    if t_sec is not None:
+                        frac = min(1.0, max(0.0, t_sec / duration_sec))
+                        pct = 91.0 + frac * 8.0
+                        on_progress(
+                            pct,
+                            f"Optimizing ({vcodec}, CRF {cfg.compression_crf}) · {int(frac * 100)}%",
+                            "",
+                            "",
+                        )
+
+    reader = threading.Thread(target=_drain_stderr, daemon=True)
+    reader.start()
+
     while proc.poll() is None:
         if cancel_event.is_set():
             proc.terminate()
+            reader.join(timeout=2)
             if temp_out.exists():
                 temp_out.unlink(missing_ok=True)
             raise DownloadCancelled("Download cancelled during optimization.")
-        cancel_event.wait(0.25)
+        cancel_event.wait(0.2)
+
+    reader.join(timeout=2)
 
     if proc.returncode != 0:
         if temp_out.exists():
             temp_out.unlink(missing_ok=True)
-        err = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"FFmpeg compression failed (exit {proc.returncode}): {err[-300:]}")
+        err = "\n".join(stderr_tail)
+        raise RuntimeError(f"FFmpeg compression failed (exit {proc.returncode}): {err[-350:]}")
 
     final_path = filepath.with_suffix(target_ext)
-    filepath.unlink(missing_ok=True)
-    if final_path.exists():
+    if filepath.exists() and filepath != temp_out:
+        filepath.unlink(missing_ok=True)
+    if final_path.exists() and final_path != temp_out:
         final_path.unlink(missing_ok=True)
     temp_out.rename(final_path)
     return final_path
@@ -221,6 +364,22 @@ def download_media(
     if is_spotify_url(url):
         return _download_spotify(url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event)
     return _download_youtube(url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event)
+
+
+def _collect_paths_from_info(info: dict | None, out: list[Path]) -> None:
+    if not isinstance(info, dict):
+        return
+    if "entries" in info and info["entries"]:
+        for entry in info["entries"]:
+            _collect_paths_from_info(entry, out)
+        return
+    for req in info.get("requested_downloads") or []:
+        fp = req.get("filepath")
+        if fp:
+            out.append(Path(fp))
+    fp = info.get("filepath") or info.get("_filename")
+    if fp:
+        out.append(Path(fp))
 
 
 def _download_youtube(
@@ -300,7 +459,10 @@ def _download_youtube(
         ydl_opts["postprocessors"] = postprocessors
 
     on_progress(2.0, "Fetching YouTube stream info...", "", "")
-    on_log(f"Starting YouTube download ({cfg.mode}, {cfg.video_format if cfg.mode == 'video' else cfg.audio_format})")
+    on_log(
+        f"Starting YouTube download ({cfg.mode}, "
+        f"{cfg.video_format if cfg.mode == 'video' else cfg.audio_format})"
+    )
 
     final_outputs: list[Path] = []
 
@@ -313,10 +475,22 @@ def _download_youtube(
     ydl_opts["postprocessor_hooks"] = [pp_hook]
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+        info = ydl.extract_info(url, download=True)
+        _collect_paths_from_info(info, final_outputs)
 
-    results = final_outputs or downloaded_files
-    unique_results = list(dict.fromkeys(p for p in results if p.exists()))
+    # Also resolve merged extension variants if Merger kept a different container
+    candidates = final_outputs or downloaded_files
+    resolved: list[Path] = []
+    for p in candidates:
+        if p.exists():
+            resolved.append(p)
+        elif cfg.mode == "video":
+            for ext in (cfg.video_format, "mkv", "mp4", "webm"):
+                alt = p.with_suffix(f".{ext}")
+                if alt.exists():
+                    resolved.append(alt)
+                    break
+    unique_results = list(dict.fromkeys(resolved))
 
     if cfg.mode == "video":
         processed: list[Path] = []
@@ -326,6 +500,138 @@ def _download_youtube(
 
     on_progress(100.0, "Completed", "", "")
     return unique_results
+
+
+def _score_spotify_candidate(track: SpotifyTrack, entry: dict) -> float | None:
+    """Strictly score a YouTube search result against a SpotifyTrack.
+
+    Allows '<Artist> - Topic' uploads as well as exact '<Artist> - <Title>' matches.
+    Returns None if the candidate does not pass strict verification.
+    """
+    raw_title = str(entry.get("title") or "")
+    raw_channel = str(entry.get("uploader") or entry.get("channel") or "")
+    cand_title = _norm(raw_title)
+    cand_channel = _norm(raw_channel)
+
+    if not cand_title:
+        return None
+
+    track_norm = _norm(track.title)
+    core_track = _core_title(track.title)
+    if not core_track:
+        return None
+
+    # Reject covers/remixes/live/etc. unless the Spotify track itself has that keyword
+    for kw in NOISE_KEYWORDS:
+        if kw in cand_title and kw not in track_norm:
+            return None
+
+    # Title match check: exact substring or all significant title words present
+    title_words = [w for w in core_track.split() if len(w) > 1]
+    title_match = core_track in cand_title or (
+        bool(title_words) and all(w in cand_title for w in title_words)
+    )
+    if not title_match:
+        return None
+
+    # Artist & "<Artist> - Topic" check
+    artists = track.artists_list
+    if not artists and track.artist:
+        artists = [track.artist]
+
+    is_topic = False
+    channel_matches_artist = False
+    title_has_artist = False
+
+    for art in artists:
+        art_norm = _norm(art)
+        if not art_norm:
+            continue
+        if cand_channel in (f"{art_norm} topic", f"{art_norm} - topic") or (
+            cand_channel.endswith(" topic") and art_norm in cand_channel
+        ):
+            is_topic = True
+            channel_matches_artist = True
+        elif art_norm in cand_channel or cand_channel in art_norm:
+            channel_matches_artist = True
+        if art_norm in cand_title:
+            title_has_artist = True
+
+    if artists and not (is_topic or channel_matches_artist or title_has_artist):
+        return None
+
+    # Duration sanity check (if Spotify gave track duration and YouTube returned duration)
+    cand_dur = float(entry.get("duration") or 0)
+    track_dur = track.duration_ms / 1000.0 if track.duration_ms else 0.0
+    dur_diff = abs(cand_dur - track_dur) if (cand_dur > 0 and track_dur > 0) else None
+    if dur_diff is not None and dur_diff > 20.0:
+        return None
+
+    score = 0.0
+    if is_topic:
+        score += 120.0
+    elif channel_matches_artist:
+        score += 55.0
+    if title_has_artist:
+        score += 25.0
+    if cand_title == core_track or cand_title == _norm(f"{track.primary_artist} {core_track}"):
+        score += 35.0
+    if dur_diff is not None:
+        if dur_diff <= 4.0:
+            score += 30.0
+        elif dur_diff <= 10.0:
+            score += 15.0
+    if "official audio" in cand_title or "provided to youtube" in _norm(
+        str(entry.get("description") or "")
+    ):
+        score += 15.0
+    return score
+
+
+def _find_strict_spotify_url(track: SpotifyTrack, cancel_event: threading.Event) -> str | None:
+    """Search YouTube and return the best strictly-verified match URL, or None."""
+    queries = []
+    if track.primary_artist:
+        queries.append(f"ytsearch10:{track.primary_artist} - {track.title} Topic")
+        queries.append(f"ytsearch8:{track.primary_artist} - {track.title}")
+    else:
+        queries.append(f"ytsearch10:{track.title}")
+
+    search_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+    }
+
+    best_score = -1.0
+    best_url: str | None = None
+
+    with yt_dlp.YoutubeDL(search_opts) as ydl:
+        for q in queries:
+            if cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user.")
+            try:
+                res = ydl.extract_info(q, download=False)
+            except Exception:
+                continue
+            entries = (res or {}).get("entries") or []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                sc = _score_spotify_candidate(track, entry)
+                if sc is not None and sc > best_score:
+                    vid_url = entry.get("url") or entry.get("webpage_url")
+                    if vid_url and not str(vid_url).startswith("http"):
+                        vid_url = f"https://www.youtube.com/watch?v={vid_url}"
+                    if vid_url:
+                        best_score = sc
+                        best_url = str(vid_url)
+            # If we already found a strong Topic match, no need to run fallback query
+            if best_score >= 120.0:
+                break
+
+    return best_url
 
 
 def _download_spotify(
@@ -341,13 +647,19 @@ def _download_spotify(
     col = resolve_spotify_url(url)
     tracks = col.tracks if cfg.allow_playlists else col.tracks[:1]
     total_tracks = len(tracks)
-    on_log(f"Resolved {total_tracks} Spotify track(s): {col.title}")
+    mode_desc = "strict" if cfg.strict_spotify_match else "loose"
+    on_log(f"Resolved {total_tracks} Spotify track(s) ({mode_desc} matching): {col.title}")
 
-    target_dir = out_dir / _sanitize_filename(col.title) if col.kind in ("album", "playlist") and total_tracks > 1 else out_dir
+    target_dir = (
+        out_dir / _sanitize_filename(col.title)
+        if col.kind in ("album", "playlist") and total_tracks > 1
+        else out_dir
+    )
     target_dir.mkdir(parents=True, exist_ok=True)
 
     quality = "0" if cfg.audio_quality == "Best" else cfg.audio_quality
     saved_files: list[Path] = []
+    skipped = 0
 
     for idx, track in enumerate(tracks, start=1):
         if cancel_event.is_set():
@@ -372,6 +684,21 @@ def _download_spotify(
                     _format_eta(d.get("eta")),
                 )
 
+        if cfg.strict_spotify_match:
+            on_progress(
+                base_pct,
+                f"[{idx}/{total_tracks}] Verifying match: {track.display_name}",
+                "",
+                "",
+            )
+            target_url = _find_strict_spotify_url(track, cancel_event)
+            if not target_url:
+                skipped += 1
+                on_log(f"Skipped (no exact artist/title match): {track.display_name}")
+                continue
+        else:
+            target_url = track.search_query
+
         postprocessors: list[dict] = [
             {
                 "key": "FFmpegExtractAudio",
@@ -387,7 +714,6 @@ def _download_spotify(
         ydl_opts: dict = {
             "format": "bestaudio/best",
             "outtmpl": str(target_dir / f"{safe_name}.%(ext)s"),
-            "default_search": "ytsearch1",
             "progress_hooks": [hook],
             "postprocessors": postprocessors,
             "writethumbnail": cfg.embed_thumbnail,
@@ -395,18 +721,23 @@ def _download_spotify(
             "no_warnings": True,
             "windowsfilenames": True,
         }
+        if not cfg.strict_spotify_match:
+            ydl_opts["default_search"] = "ytsearch1"
         if ffmpeg_dir:
             ydl_opts["ffmpeg_location"] = ffmpeg_dir
 
-        on_progress(base_pct, f"[{idx}/{total_tracks}] Searching: {track.display_name}", "", "")
+        on_progress(base_pct, f"[{idx}/{total_tracks}] Downloading: {track.display_name}", "", "")
         on_log(f"Downloading Spotify track {idx}/{total_tracks}: {track.display_name}")
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([track.search_query])
+            ydl.download([target_url])
 
         expected = target_dir / f"{safe_name}.{cfg.audio_format}"
         if expected.exists():
             saved_files.append(expected)
 
-    on_progress(100.0, f"Completed {total_tracks} track(s)", "", "")
+    summary = f"Completed {len(saved_files)}/{total_tracks} track(s)"
+    if skipped:
+        summary += f" ({skipped} skipped)"
+    on_progress(100.0, summary, "", "")
     return saved_files

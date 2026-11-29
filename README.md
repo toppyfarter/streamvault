@@ -1,20 +1,19 @@
 # StreamVault
 A Windows 11 Spotify & YouTube downloader built with PySide6, `yt-dlp`, and `FFmpeg`.
 
-## Quick Start
-Just head to Release and grab the executable
-
 ## Running from Source
 1. Install dependencies:
    ```powershell
-   pip install -r sources\requirements.txt
+   pip install -r requirements.txt
    ```
 2. Launch the app:
    ```powershell
-   python sources\app.py
+   python app.py
    ```
+
 ## Building the Standalone EXE
-To rebuild `sources\dist\StreamVault.exe` (automatically downloads `FFmpeg` if not present in `sources\bin\` and bundles everything into a single `.exe`):
+To build `dist\StreamVault.exe` (automatically bundles `FFmpeg` into a single `.exe`):
 ```powershell
-python sources\build.py
+python build.py
 ```
+Use `python build.py --silent` for headless/silent builds.

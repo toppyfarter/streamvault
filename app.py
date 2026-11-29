@@ -43,21 +43,29 @@ from core.config import (
     AppConfig,
     find_binary,
 )
-from core.downloader import DownloadCancelled, MediaPreview, download_media, inspect_url
+from core.downloader import (
+    DownloadCancelled,
+    MediaPreview,
+    PlaylistItem,
+    download_media,
+    inspect_url,
+)
 from core.i18n import LANGUAGES, tr
-from core.spotify_resolver import is_spotify_url
+from core.spotify_resolver import SpotifyTrack, is_spotify_url
 from core.updater import (
     ReleaseInfo,
     apply_update_and_restart,
-    download_release_asset,
+    download_source_and_build,
     fetch_latest_release,
     is_newer_version,
 )
 from ui.fluent import (
+    AppIconBadge,
     CardDivider,
     CollapsibleSection,
     FluentButton,
     FluentCard,
+    FluentCheckBox,
     FluentComboBox,
     FluentIconLabel,
     FluentInfoBar,
@@ -70,6 +78,7 @@ from ui.fluent import (
     NavRail,
     NavRailButton,
     SlideFadeStackedWidget,
+    build_app_icon,
 )
 
 if sys.stdout is None:
@@ -147,7 +156,10 @@ class UpdateWorker(QObject):
             )
             self.progress.emit(0, True)
 
-            release: ReleaseInfo | None = fetch_latest_release(timeout=5.0)
+            release: ReleaseInfo | None = fetch_latest_release(
+                timeout=6.0,
+                include_main_fallback=self.force_repair,
+            )
             if self._cancelled:
                 return
 
@@ -165,22 +177,35 @@ class UpdateWorker(QObject):
                 return
 
             self.status.emit("upd_downloading", {"tag": release.tag})
-            self.progress.emit(0, False)
+            self.progress.emit(0, True)
 
             def _on_prog(done: int, total: int) -> None:
                 if self._cancelled:
                     raise InterruptedError("Cancelled")
                 if total > 0:
                     self.progress.emit(int(min(100, done * 100 / total)), False)
+                else:
+                    self.progress.emit(0, True)
 
-            staging = download_release_asset(release, on_progress=_on_prog)
+            def _on_stage(stage_key: str) -> None:
+                if self._cancelled:
+                    raise InterruptedError("Cancelled")
+                self.status.emit(stage_key, {})
+                self.progress.emit(0, True)
+
+            staging, built_name = download_source_and_build(
+                release,
+                on_progress=_on_prog,
+                on_stage=_on_stage,
+                is_cancelled=lambda: self._cancelled,
+            )
             if self._cancelled:
                 staging.unlink(missing_ok=True)
                 return
 
             self.status.emit("upd_installing", {})
             self.progress.emit(100, False)
-            self.ready_to_restart.emit(str(staging), release.asset_name)
+            self.ready_to_restart.emit(str(staging), built_name)
         except InterruptedError:
             return
         except Exception as exc:
@@ -223,8 +248,8 @@ class UpdateWindow(FluentWindow):
 
         # Header row
         hdr = QHBoxLayout()
-        hdr.setSpacing(10)
-        hdr.addWidget(FluentIconLabel("download", size=22, accent=True))
+        hdr.setSpacing(12)
+        hdr.addWidget(AppIconBadge(size=32))
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
         t_lbl = QLabel(self._t("upd_repair_title") if self.force_repair else APP_NAME)
@@ -383,11 +408,20 @@ class DownloadWorker(QObject):
     cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, url: str, cfg: AppConfig, cancel_event: threading.Event) -> None:
+    def __init__(
+        self,
+        url: str,
+        cfg: AppConfig,
+        cancel_event: threading.Event,
+        selected_urls: list[str] | None = None,
+        selected_spotify_tracks: list[SpotifyTrack] | None = None,
+    ) -> None:
         super().__init__()
         self.url = url
         self.cfg = cfg
         self.cancel_event = cancel_event
+        self.selected_urls = selected_urls
+        self.selected_spotify_tracks = selected_spotify_tracks
 
     def run(self) -> None:
         try:
@@ -397,6 +431,8 @@ class DownloadWorker(QObject):
                 on_progress=lambda p, s, sp, e: self.progress.emit(p, s, sp, e),
                 on_log=lambda msg: self.log.emit(msg),
                 cancel_event=self.cancel_event,
+                selected_urls=self.selected_urls,
+                selected_spotify_tracks=self.selected_spotify_tracks,
             )
             self.finished.emit([str(f) for f in files])
         except DownloadCancelled:
@@ -415,10 +451,15 @@ class StreamVaultApp(FluentWindow):
         self._inspect_thread: QThread | None = None
         self._dl_thread: QThread | None = None
         self._cancel_event = threading.Event()
+        self._bulk_pl_toggle = False
         self._history_entries: list[tuple[QWidget, FluentButton, FluentButton]] = []
         self._active_item_anims: list[QParallelAnimationGroup] = []
         self._status_state: tuple[str, dict] = ("status_ready", {})
         self._repair_win: UpdateWindow | None = None
+        self._pending_inspect_url: str = ""
+        self._inspected_url: str = ""
+        self._inspected_preview: MediaPreview | None = None
+        self._playlist_checks: list[tuple[FluentCheckBox, PlaylistItem]] = []
 
         self._build_ui()
         self._sync_from_config()
@@ -455,7 +496,11 @@ class StreamVaultApp(FluentWindow):
         top_row.addWidget(self.btn_nav_toggle)
 
         self.brand_wrap = QWidget()
-        brand_col = QVBoxLayout(self.brand_wrap)
+        brand_row = QHBoxLayout(self.brand_wrap)
+        brand_row.setContentsMargins(0, 0, 0, 0)
+        brand_row.setSpacing(8)
+        brand_row.addWidget(AppIconBadge(size=26))
+        brand_col = QVBoxLayout()
         brand_col.setContentsMargins(0, 0, 0, 0)
         brand_col.setSpacing(0)
         brand_title = QLabel(APP_NAME)
@@ -464,6 +509,7 @@ class StreamVaultApp(FluentWindow):
         brand_sub.setObjectName("MutedLabel")
         brand_col.addWidget(brand_title)
         brand_col.addWidget(brand_sub)
+        brand_row.addLayout(brand_col, 1)
         top_row.addWidget(self.brand_wrap, 1)
 
         nav_layout.addLayout(top_row)
@@ -472,7 +518,7 @@ class StreamVaultApp(FluentWindow):
         self.nav_group.setExclusive(True)
 
         self.btn_nav_download = NavRailButton("download", "Downloader")
-        self.btn_nav_history = NavRailButton("history", "History")
+        self.btn_nav_history = NavRailButton("clock-arrow-down", "History")
         self.btn_nav_settings = NavRailButton("settings", "Settings")
 
         nav_buttons = [self.btn_nav_download, self.btn_nav_history, self.btn_nav_settings]
@@ -626,6 +672,38 @@ class StreamVaultApp(FluentWindow):
         prev_lay.addLayout(prev_text, 1)
         prev_outer.addLayout(prev_lay)
 
+        # Collapsible Playlist Track/Video Checklist
+        self.playlist_panel = QWidget()
+        self.playlist_panel.setVisible(False)
+        pl_lay = QVBoxLayout(self.playlist_panel)
+        pl_lay.setContentsMargins(0, 4, 0, 0)
+        pl_lay.setSpacing(8)
+        pl_lay.addWidget(CardDivider())
+
+        pl_hdr = QHBoxLayout()
+        pl_hdr.setSpacing(8)
+        self.pl_sel_badge = QLabel("")
+        self.pl_sel_badge.setObjectName("PillBadge")
+        pl_hdr.addWidget(self.pl_sel_badge)
+        pl_hdr.addStretch(1)
+        self.btn_toggle_all_pl = FluentButton("", variant="subtle", icon_name="check")
+        self.btn_toggle_all_pl.clicked.connect(self._toggle_all_playlist_items)
+        pl_hdr.addWidget(self.btn_toggle_all_pl)
+        pl_lay.addLayout(pl_hdr)
+
+        self.pl_scroll = QScrollArea()
+        self.pl_scroll.setWidgetResizable(True)
+        self.pl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.pl_items_host = QWidget()
+        self.pl_items_layout = QVBoxLayout(self.pl_items_host)
+        self.pl_items_layout.setContentsMargins(2, 2, 4, 2)
+        self.pl_items_layout.setSpacing(6)
+        self.pl_items_layout.addStretch(1)
+        self.pl_scroll.setWidget(self.pl_items_host)
+        pl_lay.addWidget(self.pl_scroll)
+
+        prev_outer.addWidget(self.playlist_panel)
+
         url_lay.addWidget(self.preview_section)
         layout.addWidget(url_card)
 
@@ -742,9 +820,9 @@ class StreamVaultApp(FluentWindow):
         path_row.addWidget(self.path_lbl)
         self.path_input = QLineEdit()
         self.path_input.setReadOnly(True)
-        self.btn_browse = FluentButton("", icon_name="folder")
+        self.btn_browse = FluentButton("", icon_name="folder-open")
         self.btn_browse.clicked.connect(self._browse_folder)
-        self.btn_open_dir = FluentButton("", icon_name="external")
+        self.btn_open_dir = FluentButton("", icon_name="external-link")
         self.btn_open_dir.clicked.connect(self._open_download_dir)
         path_row.addWidget(self.path_input, 1)
         path_row.addWidget(self.btn_browse)
@@ -753,16 +831,16 @@ class StreamVaultApp(FluentWindow):
 
         adv_lay.addWidget(CardDivider())
 
-        # Toggles 2x2 Grid
+        # Toggles 3-column balanced row (playlists vs single media are auto-detected from URL)
         toggles_grid = QGridLayout()
-        toggles_grid.setHorizontalSpacing(28)
-        toggles_grid.setVerticalSpacing(10)
+        toggles_grid.setHorizontalSpacing(22)
+        toggles_grid.setVerticalSpacing(8)
         self.tog_thumb, self.tog_thumb_lbl = self._make_grid_toggle(True, toggles_grid, 0, 0)
         self.tog_meta, self.tog_meta_lbl = self._make_grid_toggle(True, toggles_grid, 0, 1)
-        self.tog_playlist, self.tog_playlist_lbl = self._make_grid_toggle(True, toggles_grid, 1, 0)
-        self.tog_subs, self.tog_subs_lbl = self._make_grid_toggle(False, toggles_grid, 1, 1)
+        self.tog_subs, self.tog_subs_lbl = self._make_grid_toggle(False, toggles_grid, 0, 2)
         toggles_grid.setColumnStretch(0, 1)
         toggles_grid.setColumnStretch(1, 1)
+        toggles_grid.setColumnStretch(2, 1)
         adv_lay.addLayout(toggles_grid)
 
         layout.addWidget(adv_card)
@@ -886,7 +964,7 @@ class StreamVaultApp(FluentWindow):
         empty_lay.setContentsMargins(24, 36, 24, 36)
         empty_lay.setSpacing(8)
         empty_lay.setAlignment(Qt.AlignCenter)
-        empty_icon = FluentIconLabel("history", size=28, muted=True)
+        empty_icon = FluentIconLabel("clock-arrow-down", size=28, muted=True)
         self.history_empty_title = QLabel()
         self.history_empty_title.setObjectName("SectionTitle")
         self.history_empty_title.setAlignment(Qt.AlignCenter)
@@ -970,7 +1048,7 @@ class StreamVaultApp(FluentWindow):
         # Strict Spotify Matching Toggle Row
         strict_row = QHBoxLayout()
         strict_row.setSpacing(14)
-        strict_row.addWidget(FluentIconLabel("audio", size=20, accent=True))
+        strict_row.addWidget(FluentIconLabel("shield-check", size=20, accent=True))
         s_text = QVBoxLayout()
         s_text.setSpacing(2)
         self.set_strict_title = QLabel()
@@ -1051,9 +1129,9 @@ class StreamVaultApp(FluentWindow):
         comp_lay.addWidget(CardDivider())
 
         btn_row = QHBoxLayout()
-        self.btn_recheck = FluentButton("", icon_name="search")
+        self.btn_recheck = FluentButton("", icon_name="refresh-cw")
         self.btn_recheck.clicked.connect(self._refresh_dep_status)
-        self.btn_repair = FluentButton("", variant="accent", icon_name="download")
+        self.btn_repair = FluentButton("", variant="accent", icon_name="cloud-download")
         self.btn_repair.clicked.connect(self._repair_from_release)
         btn_row.addWidget(self.btn_recheck)
         btn_row.addStretch(1)
@@ -1092,6 +1170,7 @@ class StreamVaultApp(FluentWindow):
         self.btn_fetch.setText(
             self._t("btn_fetching" if not self.btn_fetch.isEnabled() else "btn_fetch")
         )
+        self._update_playlist_selection_ui()
 
         self.fmt_header_lbl.setText(self._t("fmt_header"))
         self.lbl_mode.setText(self._t("lbl_mode"))
@@ -1118,7 +1197,6 @@ class StreamVaultApp(FluentWindow):
 
         self.tog_thumb_lbl.setText(self._t("tog_thumb"))
         self.tog_meta_lbl.setText(self._t("tog_meta"))
-        self.tog_playlist_lbl.setText(self._t("tog_playlist"))
         self.tog_subs_lbl.setText(self._t("tog_subs"))
 
         self.btn_cancel.setText(self._t("btn_cancel"))
@@ -1186,7 +1264,6 @@ class StreamVaultApp(FluentWindow):
         self.path_input.setText(self.cfg.download_dir)
         self.tog_thumb.setChecked(self.cfg.embed_thumbnail)
         self.tog_meta.setChecked(self.cfg.embed_metadata)
-        self.tog_playlist.setChecked(self.cfg.allow_playlists)
         self.tog_subs.setChecked(self.cfg.download_subtitles)
         self.tog_strict_spotify.setChecked(self.cfg.strict_spotify_match)
 
@@ -1288,13 +1365,17 @@ class StreamVaultApp(FluentWindow):
         self.cfg.download_dir = self.path_input.text()
         self.cfg.embed_thumbnail = self.tog_thumb.isChecked()
         self.cfg.embed_metadata = self.tog_meta.isChecked()
-        self.cfg.allow_playlists = self.tog_playlist.isChecked()
         self.cfg.download_subtitles = self.tog_subs.isChecked()
         self.cfg.strict_spotify_match = self.tog_strict_spotify.isChecked()
         self.cfg.save()
 
     def _on_url_changed(self, text: str) -> None:
-        if not text.strip() and self.preview_section.isExpanded():
+        clean = text.strip()
+        if clean != self._inspected_url and self._playlist_checks:
+            self._clear_playlist_items()
+            self._inspected_url = ""
+            self._inspected_preview = None
+        if not clean and self.preview_section.isExpanded():
             self.preview_section.setExpanded(False)
         if is_spotify_url(text):
             idx = self.mode_control.findData("audio")
@@ -1325,6 +1406,9 @@ class StreamVaultApp(FluentWindow):
         self.cfg.theme = theme
         self.cfg.save()
         self.apply_theme(theme)
+        app = QApplication.instance()
+        if app:
+            app.setWindowIcon(build_app_icon(theme))
         self.info_bar._refresh_style()
 
     def _set_status(self, key: str, **kwargs: object) -> None:
@@ -1335,6 +1419,7 @@ class StreamVaultApp(FluentWindow):
         url = self.url_input.text().strip()
         if not url:
             return
+        self._pending_inspect_url = url
         self.btn_fetch.setEnabled(False)
         self.btn_fetch.setText(self._t("btn_fetching"))
         self.inspect_spinner.start()
@@ -1349,10 +1434,106 @@ class StreamVaultApp(FluentWindow):
         self._inspect_worker.failed.connect(self._inspect_thread.quit)
         self._inspect_thread.start()
 
+    def _clear_playlist_items(self) -> None:
+        self._playlist_checks.clear()
+        while self.pl_items_layout.count() > 1:
+            item = self.pl_items_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.playlist_panel.setVisible(False)
+        self.preview_section.refreshHeight()
+
+    def _populate_playlist_items(self, items: list[PlaylistItem]) -> None:
+        self._clear_playlist_items()
+        if not items:
+            return
+
+        for it in items:
+            row_card = FluentCard(alt=True, interactive=True)
+            row_card.setCursor(Qt.PointingHandCursor)
+            rlay = QHBoxLayout(row_card)
+            rlay.setContentsMargins(10, 7, 12, 7)
+            rlay.setSpacing(10)
+
+            chk = FluentCheckBox(checked=True)
+            chk.toggled.connect(self._on_playlist_item_toggled)
+            rlay.addWidget(chk)
+
+            idx_lbl = QLabel(f"#{it.index}")
+            idx_lbl.setObjectName("MutedLabel")
+            idx_lbl.setFixedWidth(30)
+            rlay.addWidget(idx_lbl)
+
+            text_col = QVBoxLayout()
+            text_col.setSpacing(1)
+            title_lbl = QLabel(it.title)
+            title_lbl.setStyleSheet("font-weight: 600; font-size: 12px;")
+            text_col.addWidget(title_lbl)
+            if it.artist:
+                art_lbl = QLabel(it.artist)
+                art_lbl.setObjectName("MutedLabel")
+                text_col.addWidget(art_lbl)
+            rlay.addLayout(text_col, 1)
+
+            dur = _format_duration(it.duration_sec)
+            if dur:
+                dur_lbl = QLabel(dur)
+                dur_lbl.setObjectName("MutedLabel")
+                rlay.addWidget(dur_lbl)
+
+            def _bind_row_click(box: FluentCheckBox):
+                def _handler(ev) -> None:
+                    if ev.button() == Qt.LeftButton:
+                        box.toggle()
+                return _handler
+
+            row_card.mousePressEvent = _bind_row_click(chk)  # type: ignore[method-assign]
+            self.pl_items_layout.insertWidget(self.pl_items_layout.count() - 1, row_card)
+            self._playlist_checks.append((chk, it))
+
+        list_h = min(220, max(76, len(items) * 44 + 8))
+        self.pl_scroll.setFixedHeight(list_h)
+        self.playlist_panel.setVisible(True)
+        self._update_playlist_selection_ui()
+
+    def _update_playlist_selection_ui(self) -> None:
+        total = len(self._playlist_checks)
+        if total == 0:
+            self.pl_sel_badge.setText("")
+            self.btn_toggle_all_pl.setText(self._t("pl_select_all"))
+            return
+        sel = sum(1 for chk, _ in self._playlist_checks if chk.isChecked())
+        self.pl_sel_badge.setText(self._t("pl_selected_count", sel=sel, total=total))
+        all_checked = sel == total
+        self.btn_toggle_all_pl.setText(
+            self._t("pl_deselect_all" if all_checked else "pl_select_all")
+        )
+        self.btn_toggle_all_pl.setIconName("close" if all_checked else "check")
+
+    def _on_playlist_item_toggled(self, _checked: bool) -> None:
+        if not self._bulk_pl_toggle:
+            self._update_playlist_selection_ui()
+
+    def _toggle_all_playlist_items(self) -> None:
+        if not self._playlist_checks:
+            return
+        all_checked = all(chk.isChecked() for chk, _ in self._playlist_checks)
+        target = not all_checked
+        self._bulk_pl_toggle = True
+        try:
+            for chk, _ in self._playlist_checks:
+                chk.setChecked(target)
+        finally:
+            self._bulk_pl_toggle = False
+        self._update_playlist_selection_ui()
+
     def _on_inspect_done(self, preview: MediaPreview, thumb_bytes: bytes | None) -> None:
         self.btn_fetch.setEnabled(True)
         self.btn_fetch.setText(self._t("btn_fetch"))
         self.inspect_spinner.stop()
+        self._inspected_url = self._pending_inspect_url or self.url_input.text().strip()
+        self._inspected_preview = preview
 
         self.prev_title.setText(preview.title)
         self.prev_sub.setText(preview.subtitle)
@@ -1390,7 +1571,13 @@ class StreamVaultApp(FluentWindow):
             self.thumb_label.setPixmap(QPixmap())
             self.thumb_label.setText("Audio" if preview.source == "spotify" else "Video")
 
+        if preview.playlist_items:
+            self._populate_playlist_items(preview.playlist_items)
+        else:
+            self._clear_playlist_items()
+
         self.preview_section.setExpanded(True)
+        self.preview_section.refreshHeight()
 
     def _on_inspect_failed(self, err: str) -> None:
         self.btn_fetch.setEnabled(True)
@@ -1404,6 +1591,21 @@ class StreamVaultApp(FluentWindow):
         if not url:
             self.info_bar.showMessage(self._t("msg_enter_url"), severity="warning")
             return
+
+        selected_urls: list[str] | None = None
+        selected_spotify_tracks: list[SpotifyTrack] | None = None
+        if url == self._inspected_url and self._playlist_checks:
+            picked = [it for chk, it in self._playlist_checks if chk.isChecked()]
+            if not picked:
+                self.info_bar.showMessage(self._t("msg_no_items_selected"), severity="warning")
+                return
+            if is_spotify_url(url):
+                selected_spotify_tracks = [
+                    it.spotify_track for it in picked if it.spotify_track is not None
+                ]
+            else:
+                selected_urls = [it.url for it in picked if it.url]
+
         self._save_ui_to_config()
         self._cancel_event.clear()
         self.info_bar.setExpanded(False)
@@ -1417,7 +1619,13 @@ class StreamVaultApp(FluentWindow):
         self.speed_eta_lbl.setText("")
 
         self._dl_thread = QThread(self)
-        self._dl_worker = DownloadWorker(url, self.cfg, self._cancel_event)
+        self._dl_worker = DownloadWorker(
+            url,
+            self.cfg,
+            self._cancel_event,
+            selected_urls=selected_urls,
+            selected_spotify_tracks=selected_spotify_tracks,
+        )
         self._dl_worker.moveToThread(self._dl_thread)
         self._dl_thread.started.connect(self._dl_worker.run)
         self._dl_worker.progress.connect(self._on_dl_progress)
@@ -1572,6 +1780,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     cfg = AppConfig.load()
+    app.setWindowIcon(build_app_icon(cfg.theme))
 
     main_holder: list[StreamVaultApp] = []
 

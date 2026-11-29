@@ -38,18 +38,10 @@ def get_default_download_dir() -> Path:
 
 def find_binary(name: str) -> str | None:
     exe_name = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
-    candidates: list[Path] = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidates.append(Path(meipass) / exe_name)
-        candidates.append(Path(meipass) / "bin" / exe_name)
-    candidates.extend(
-        [
-            get_app_dir() / "bin" / exe_name,
-            get_app_dir() / exe_name,
-            get_default_install_dir() / "bin" / exe_name,
-        ]
-    )
+    candidates = [
+        get_app_dir() / "bin" / exe_name,
+        get_default_install_dir() / "bin" / exe_name,
+    ]
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)

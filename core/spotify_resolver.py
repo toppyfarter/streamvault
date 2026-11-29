@@ -1,5 +1,3 @@
-"""Spotify URL metadata resolver (no API key required)."""
-
 from __future__ import annotations
 
 import json
@@ -31,10 +29,20 @@ class SpotifyTrack:
     track_url: str = ""
 
     @property
+    def artists_list(self) -> list[str]:
+        parts = [p.strip() for p in re.split(r",|&|\bfeat\.?\b|\bft\.?\b", self.artist, flags=re.I)]
+        return [p for p in parts if p]
+
+    @property
+    def primary_artist(self) -> str:
+        artists = self.artists_list
+        return artists[0] if artists else self.artist.strip()
+
+    @property
     def search_query(self) -> str:
-        if self.artist:
-            return f"{self.artist} - {self.title} audio"
-        return f"{self.title} audio"
+        if self.primary_artist:
+            return f"{self.primary_artist} - {self.title}"
+        return self.title
 
     @property
     def display_name(self) -> str:
@@ -119,10 +127,18 @@ def _parse_embed_entity(kind: str, item_id: str) -> SpotifyCollection:
         )
 
     # Album or Playlist
-    subtitle = entity.get("subtitle", "")
+    subtitle = re.sub(r"\s+", " ", (entity.get("subtitle") or "").replace("\xa0", " ")).strip()
     for t in entity.get("trackList", []):
-        t_title = t.get("title") or "Unknown Track"
-        t_artist = t.get("subtitle") or ""
+        t_title = re.sub(r"\s+", " ", (t.get("title") or "Unknown Track").replace("\xa0", " ")).strip()
+        raw_artists = t.get("artists")
+        if isinstance(raw_artists, list) and raw_artists:
+            t_artist = ", ".join(
+                re.sub(r"\s+", " ", str(a.get("name") or "").replace("\xa0", " ")).strip()
+                for a in raw_artists
+                if a.get("name")
+            )
+        else:
+            t_artist = re.sub(r"\s+", " ", (t.get("subtitle") or "").replace("\xa0", " ")).strip()
         t_dur = int(t.get("duration", 0) or 0)
         t_uri = t.get("uri", "")
         t_id = t_uri.split(":")[-1] if ":" in t_uri else ""

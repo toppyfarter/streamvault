@@ -9,6 +9,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
@@ -39,6 +40,16 @@ NOISE_KEYWORDS = (
 
 
 @dataclass
+class PlaylistItem:
+    index: int
+    title: str
+    artist: str = ""
+    url: str = ""
+    duration_sec: int = 0
+    spotify_track: SpotifyTrack | None = None
+
+
+@dataclass
 class MediaPreview:
     source: str  # "spotify" or "youtube"
     title: str
@@ -48,6 +59,7 @@ class MediaPreview:
     is_playlist: bool = False
     item_count: int = 1
     spotify_tracks: list[SpotifyTrack] | None = None
+    playlist_items: list[PlaylistItem] | None = None
 
 
 class DownloadCancelled(Exception):
@@ -85,6 +97,26 @@ def _core_title(title: str) -> str:
     return _norm(stripped) or _norm(title)
 
 
+def is_youtube_playlist_url(url: str) -> bool:
+    """Auto-detect whether a YouTube URL targets a playlist vs a single video/song."""
+    try:
+        parsed = urlparse(url.strip())
+        path = (parsed.path or "").lower().rstrip("/")
+        qs = parse_qs(parsed.query)
+    except Exception:
+        return False
+
+    if path == "/playlist" or path.endswith("/playlist"):
+        return True
+
+    list_vals = qs.get("list") or []
+    host = (parsed.netloc or "").lower()
+    has_video_id = bool(qs.get("v")) or "youtu.be" in host or any(
+        seg in path for seg in ("/shorts/", "/live/", "/embed/")
+    )
+    return bool(list_vals and not has_video_id)
+
+
 def inspect_url(url: str) -> MediaPreview:
     """Fetch metadata preview for a YouTube or Spotify URL."""
     clean_url = url.strip()
@@ -93,20 +125,37 @@ def inspect_url(url: str) -> MediaPreview:
 
     if is_spotify_url(clean_url):
         col = resolve_spotify_url(clean_url)
+        is_pl = col.kind in ("album", "playlist")
+        pl_items: list[PlaylistItem] | None = None
+        if is_pl or len(col.tracks) > 1:
+            pl_items = [
+                PlaylistItem(
+                    index=i,
+                    title=t.title,
+                    artist=t.artist,
+                    url=t.track_url,
+                    duration_sec=int(round((t.duration_ms or 0) / 1000.0)),
+                    spotify_track=t,
+                )
+                for i, t in enumerate(col.tracks, start=1)
+            ]
         return MediaPreview(
             source="spotify",
             title=col.title,
             subtitle=col.subtitle,
             thumbnail_url=col.cover_url,
-            is_playlist=col.kind in ("album", "playlist"),
+            is_playlist=is_pl,
             item_count=len(col.tracks),
             spotify_tracks=col.tracks,
+            playlist_items=pl_items,
         )
 
+    is_yt_playlist = is_youtube_playlist_url(clean_url)
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "extract_flat": "in_playlist",
+        "noplaylist": not is_yt_playlist,
         "skip_download": True,
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -122,8 +171,31 @@ def inspect_url(url: str) -> MediaPreview:
         thumb = info["thumbnails"][-1].get("url", "")
 
     uploader = info.get("uploader") or info.get("channel") or "YouTube"
+    pl_items_yt: list[PlaylistItem] | None = None
     if is_pl:
         subtitle = f"Playlist · {len(entries)} items · {uploader}"
+        pl_items_yt = []
+        for idx, entry in enumerate(entries, start=1):
+            if not isinstance(entry, dict):
+                continue
+            raw_u = entry.get("url") or entry.get("webpage_url") or entry.get("id") or ""
+            item_url = str(raw_u).strip()
+            if item_url and not item_url.startswith("http"):
+                item_url = f"https://www.youtube.com/watch?v={item_url}"
+            if not item_url:
+                continue
+            e_title = str(entry.get("title") or f"Video {idx}")
+            e_artist = str(entry.get("uploader") or entry.get("channel") or "")
+            e_dur = int(entry.get("duration") or 0)
+            pl_items_yt.append(
+                PlaylistItem(
+                    index=idx,
+                    title=e_title,
+                    artist=e_artist,
+                    url=item_url,
+                    duration_sec=e_dur,
+                )
+            )
     else:
         subtitle = uploader
 
@@ -135,6 +207,7 @@ def inspect_url(url: str) -> MediaPreview:
         duration_sec=int(info.get("duration") or 0),
         is_playlist=is_pl,
         item_count=max(1, len(entries)) if is_pl else 1,
+        playlist_items=pl_items_yt,
     )
 
 
@@ -352,6 +425,8 @@ def download_media(
     on_progress: ProgressCallback,
     on_log: LogCallback,
     cancel_event: threading.Event,
+    selected_urls: list[str] | None = None,
+    selected_spotify_tracks: list[SpotifyTrack] | None = None,
 ) -> list[Path]:
     """Download a YouTube or Spotify URL according to AppConfig."""
     out_dir = Path(cfg.download_dir)
@@ -362,8 +437,26 @@ def download_media(
         on_log("Warning: FFmpeg was not detected. Some conversions may be unavailable.")
 
     if is_spotify_url(url):
-        return _download_spotify(url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event)
-    return _download_youtube(url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event)
+        return _download_spotify(
+            url,
+            out_dir,
+            cfg,
+            ffmpeg_dir,
+            on_progress,
+            on_log,
+            cancel_event,
+            selected_tracks=selected_spotify_tracks,
+        )
+    return _download_youtube(
+        url,
+        out_dir,
+        cfg,
+        ffmpeg_dir,
+        on_progress,
+        on_log,
+        cancel_event,
+        selected_urls=selected_urls,
+    )
 
 
 def _collect_paths_from_info(info: dict | None, out: list[Path]) -> None:
@@ -390,30 +483,44 @@ def _download_youtube(
     on_progress: ProgressCallback,
     on_log: LogCallback,
     cancel_event: threading.Event,
+    selected_urls: list[str] | None = None,
 ) -> list[Path]:
     downloaded_files: list[Path] = []
+    item_progress_state = {"idx": 1, "total": 1}
 
     def hook(d: dict) -> None:
         if cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user.")
+        idx_i = item_progress_state["idx"]
+        tot_i = max(1, item_progress_state["total"])
+        base = ((idx_i - 1) / tot_i) * 90.0
+        span = 90.0 / tot_i
+        prefix = f"[{idx_i}/{tot_i}] " if tot_i > 1 else ""
+
         status = d.get("status")
         if status == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             done = d.get("downloaded_bytes") or 0
-            pct = (done / total * 90.0) if total > 0 else 0.0
+            frac = (done / total) if total > 0 else 0.0
+            pct = base + frac * span
             speed = _format_bytes_speed(d.get("speed"))
             eta = _format_eta(d.get("eta"))
             filename = Path(d.get("filename") or "").name
-            on_progress(pct, f"Downloading {filename}", speed, eta)
+            on_progress(pct, f"{prefix}Downloading {filename}", speed, eta)
         elif status == "finished":
             fname = d.get("filename")
             if fname:
                 downloaded_files.append(Path(fname))
-            on_progress(90.0, "Processing media...", "", "")
+            on_progress(base + span, f"{prefix}Processing media...", "", "")
 
+    if selected_urls is not None and len(selected_urls) == 0:
+        raise ValueError("No items were selected for download.")
+
+    targets = selected_urls if selected_urls is not None else [url]
+    is_yt_playlist = False if selected_urls is not None else is_youtube_playlist_url(url)
     ydl_opts: dict = {
         "outtmpl": str(out_dir / "%(title)s.%(ext)s"),
-        "noplaylist": not cfg.allow_playlists,
+        "noplaylist": not is_yt_playlist,
         "progress_hooks": [hook],
         "quiet": True,
         "no_warnings": True,
@@ -459,8 +566,12 @@ def _download_youtube(
         ydl_opts["postprocessors"] = postprocessors
 
     on_progress(2.0, "Fetching YouTube stream info...", "", "")
+    if selected_urls is not None:
+        kind_label = f"selected playlist items ({len(targets)})"
+    else:
+        kind_label = "playlist" if is_yt_playlist else "single media"
     on_log(
-        f"Starting YouTube download ({cfg.mode}, "
+        f"Detected YouTube {kind_label}; starting download ({cfg.mode}, "
         f"{cfg.video_format if cfg.mode == 'video' else cfg.audio_format})"
     )
 
@@ -474,9 +585,14 @@ def _download_youtube(
 
     ydl_opts["postprocessor_hooks"] = [pp_hook]
 
+    item_progress_state["total"] = len(targets)
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        _collect_paths_from_info(info, final_outputs)
+        for idx, target_u in enumerate(targets, start=1):
+            if cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user.")
+            item_progress_state["idx"] = idx
+            info = ydl.extract_info(target_u, download=True)
+            _collect_paths_from_info(info, final_outputs)
 
     # Also resolve merged extension variants if Merger kept a different container
     candidates = final_outputs or downloaded_files
@@ -642,17 +758,29 @@ def _download_spotify(
     on_progress: ProgressCallback,
     on_log: LogCallback,
     cancel_event: threading.Event,
+    selected_tracks: list[SpotifyTrack] | None = None,
 ) -> list[Path]:
     on_progress(2.0, "Resolving Spotify metadata...", "", "")
     col = resolve_spotify_url(url)
-    tracks = col.tracks if cfg.allow_playlists else col.tracks[:1]
+    if selected_tracks is not None:
+        if len(selected_tracks) == 0:
+            raise ValueError("No tracks were selected for download.")
+        tracks = selected_tracks
+    else:
+        tracks = col.tracks
     total_tracks = len(tracks)
     mode_desc = "strict" if cfg.strict_spotify_match else "loose"
-    on_log(f"Resolved {total_tracks} Spotify track(s) ({mode_desc} matching): {col.title}")
+    kind_desc = f"Spotify {col.kind}" if col.kind in ("album", "playlist") else "single Spotify track"
+    sel_note = (
+        f"{total_tracks}/{len(col.tracks)} selected track(s)"
+        if selected_tracks is not None and len(col.tracks) > 1
+        else f"{total_tracks} track(s)"
+    )
+    on_log(f"Detected {kind_desc} ({sel_note}, {mode_desc} matching): {col.title}")
 
     target_dir = (
         out_dir / _sanitize_filename(col.title)
-        if col.kind in ("album", "playlist") and total_tracks > 1
+        if col.kind in ("album", "playlist") and (total_tracks > 1 or len(col.tracks) > 1)
         else out_dir
     )
     target_dir.mkdir(parents=True, exist_ok=True)

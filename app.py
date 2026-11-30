@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import os
 import sys
 import threading
@@ -20,7 +21,7 @@ from PySide6.QtCore import (
     QUrl,
     Signal,
 )
-from PySide6.QtGui import QDesktopServices, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QDesktopServices, QFont, QPainter, QPainterPath, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -31,8 +32,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QScrollArea,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -43,7 +44,13 @@ from core.config import (
     AppConfig,
     find_binary,
 )
-from core.downloader import DownloadCancelled, MediaPreview, download_media, inspect_url
+from core.downloader import (
+    DownloadCancelled,
+    MediaPreview,
+    PlaylistEntry,
+    download_media,
+    inspect_url,
+)
 from core.i18n import LANGUAGES, tr
 from core.spotify_resolver import is_spotify_url
 from core.updater import (
@@ -54,10 +61,12 @@ from core.updater import (
     is_newer_version,
 )
 from ui.fluent import (
+    PALETTES,
     CardDivider,
     CollapsibleSection,
     FluentButton,
     FluentCard,
+    FluentCheckBox,
     FluentComboBox,
     FluentIconLabel,
     FluentInfoBar,
@@ -189,7 +198,7 @@ class UpdateWorker(QObject):
 
 
 class UpdateWindow(FluentWindow):
-    """Windows 11 startup update checker and Repair downloader screen."""
+    """Startup update checker and Repair downloader screen."""
 
     def __init__(
         self,
@@ -221,7 +230,6 @@ class UpdateWindow(FluentWindow):
         root.setContentsMargins(24, 22, 24, 20)
         root.setSpacing(14)
 
-        # Header row
         hdr = QHBoxLayout()
         hdr.setSpacing(10)
         hdr.addWidget(FluentIconLabel("download", size=22, accent=True))
@@ -241,7 +249,6 @@ class UpdateWindow(FluentWindow):
         hdr.addWidget(self.spinner)
         root.addLayout(hdr)
 
-        # Status card
         card = FluentCard()
         card_lay = QVBoxLayout(card)
         card_lay.setContentsMargins(16, 16, 16, 16)
@@ -261,7 +268,6 @@ class UpdateWindow(FluentWindow):
 
         root.addStretch(1)
 
-        # Bottom action row
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.btn_action = FluentButton(
@@ -329,7 +335,6 @@ class UpdateWindow(FluentWindow):
             self.status_lbl.setText(self._t("upd_failed", err=err))
             self.btn_action.setText(self._t("btn_cancel"))
         else:
-            # Startup check fails gracefully and proceeds to main menu
             self._done = True
             self._continue_to_app()
 
@@ -353,8 +358,8 @@ class UpdateWindow(FluentWindow):
 
 
 class InspectWorker(QObject):
-    finished = Signal(object, object)  # (MediaPreview | None, thumbnail_bytes | None)
-    failed = Signal(str)
+    finished = Signal(str, object, object)  # (url, MediaPreview | None, thumbnail_bytes | None)
+    failed = Signal(str, str)  # (url, error)
 
     def __init__(self, url: str) -> None:
         super().__init__()
@@ -371,23 +376,30 @@ class InspectWorker(QObject):
                         thumb_bytes = r.content
                 except Exception:
                     pass
-            self.finished.emit(preview, thumb_bytes)
+            self.finished.emit(self.url, preview, thumb_bytes)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(self.url, str(exc))
 
 
 class DownloadWorker(QObject):
     progress = Signal(float, str, str, str)
-    log = Signal(str)
+    log = Signal(str, str, str)  # (level, stage, message)
     finished = Signal(list)
     cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, url: str, cfg: AppConfig, cancel_event: threading.Event) -> None:
+    def __init__(
+        self,
+        url: str,
+        cfg: AppConfig,
+        cancel_event: threading.Event,
+        selected_indices: list[int] | None = None,
+    ) -> None:
         super().__init__()
         self.url = url
         self.cfg = cfg
         self.cancel_event = cancel_event
+        self.selected_indices = selected_indices
 
     def run(self) -> None:
         try:
@@ -395,8 +407,9 @@ class DownloadWorker(QObject):
                 self.url,
                 self.cfg,
                 on_progress=lambda p, s, sp, e: self.progress.emit(p, s, sp, e),
-                on_log=lambda msg: self.log.emit(msg),
+                on_log=lambda lvl, stg, msg: self.log.emit(lvl, stg, msg),
                 cancel_event=self.cancel_event,
+                selected_indices=self.selected_indices,
             )
             self.finished.emit([str(f) for f in files])
         except DownloadCancelled:
@@ -409,8 +422,8 @@ class StreamVaultApp(FluentWindow):
     def __init__(self) -> None:
         self.cfg = AppConfig.load()
         super().__init__(tr(self.cfg.language, "win_title", app=APP_NAME), theme=self.cfg.theme)
-        self.setMinimumSize(960, 680)
-        self.resize(1060, 760)
+        self.setMinimumSize(960, 700)
+        self.resize(1080, 790)
 
         self._inspect_thread: QThread | None = None
         self._dl_thread: QThread | None = None
@@ -420,9 +433,23 @@ class StreamVaultApp(FluentWindow):
         self._status_state: tuple[str, dict] = ("status_ready", {})
         self._repair_win: UpdateWindow | None = None
 
+        self._last_preview_url: str = ""
+        self._last_preview: MediaPreview | None = None
+        self._playlist_checks: list[tuple[int, FluentCheckBox]] = []
+
+        # Structured log records: (timestamp_str, level, stage, message)
+        self._log_records: list[tuple[str, str, str, str]] = []
+
+        # Auto-detect URL timer
+        self._auto_inspect_timer = QTimer(self)
+        self._auto_inspect_timer.setSingleShot(True)
+        self._auto_inspect_timer.setInterval(550)
+        self._auto_inspect_timer.timeout.connect(self._on_auto_inspect_timeout)
+
         self._build_ui()
         self._sync_from_config()
         self._retranslate_ui()
+        self._append_log("INFO", "SYSTEM", f"{APP_NAME} v{APP_VERSION} initialized and ready.")
 
     def _t(self, key: str, **kwargs: object) -> str:
         return tr(self.cfg.language, key, **kwargs)
@@ -438,13 +465,12 @@ class StreamVaultApp(FluentWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # Left Windows 11 NavigationView Rail
+        # Left NavigationView Rail
         self.nav_rail = NavRail(expanded_width=222, compact_width=60)
         nav_layout = QVBoxLayout(self.nav_rail)
         nav_layout.setContentsMargins(8, 12, 8, 14)
         nav_layout.setSpacing(4)
 
-        # Top Hamburger + Brand Header
         top_row = QHBoxLayout()
         top_row.setContentsMargins(4, 2, 4, 10)
         top_row.setSpacing(8)
@@ -484,7 +510,6 @@ class StreamVaultApp(FluentWindow):
         self.nav_rail.registerButtons(nav_buttons)
         nav_layout.addStretch(1)
 
-        # Dependency status card at bottom of nav rail
         self.dep_card = FluentCard(alt=True)
         dep_lay = QVBoxLayout(self.dep_card)
         dep_lay.setContentsMargins(12, 10, 12, 10)
@@ -500,7 +525,6 @@ class StreamVaultApp(FluentWindow):
 
         root_layout.addWidget(self.nav_rail)
 
-        # Windows 11 Inset Content Viewport
         viewport = QFrame()
         viewport.setObjectName("ContentViewport")
         vp_layout = QVBoxLayout(viewport)
@@ -541,7 +565,6 @@ class StreamVaultApp(FluentWindow):
         layout.setContentsMargins(32, 26, 32, 28)
         layout.setSpacing(14)
 
-        # Page Header
         header_row = QHBoxLayout()
         header_text = QVBoxLayout()
         header_text.setSpacing(3)
@@ -554,7 +577,7 @@ class StreamVaultApp(FluentWindow):
         header_row.addLayout(header_text, 1)
         layout.addLayout(header_row)
 
-        # 1. URL Input Card
+        # 1. URL Input Card + Auto-Detected Preview & Playlist Selector
         url_card = FluentCard()
         url_lay = QVBoxLayout(url_card)
         url_lay.setContentsMargins(16, 16, 16, 16)
@@ -581,7 +604,6 @@ class StreamVaultApp(FluentWindow):
         url_row.addWidget(self.btn_fetch)
         url_lay.addLayout(url_row)
 
-        # Animated Collapsible Preview Drawer
         self.preview_section = CollapsibleSection(expanded=False, duration_ms=240)
         prev_container = self.preview_section.contentWidget()
         prev_outer = QVBoxLayout(prev_container)
@@ -625,6 +647,47 @@ class StreamVaultApp(FluentWindow):
         prev_text.addWidget(self.prev_sub)
         prev_lay.addLayout(prev_text, 1)
         prev_outer.addLayout(prev_lay)
+
+        # Interactive Playlist Item Checklist (auto-shown when playlist detected)
+        self.playlist_panel = QWidget()
+        self.playlist_panel.setVisible(False)
+        pl_lay = QVBoxLayout(self.playlist_panel)
+        pl_lay.setContentsMargins(0, 6, 0, 0)
+        pl_lay.setSpacing(8)
+        pl_lay.addWidget(CardDivider())
+
+        pl_hdr_row = QHBoxLayout()
+        pl_hdr_row.setSpacing(8)
+        self.pl_header_lbl = QLabel()
+        self.pl_header_lbl.setObjectName("SectionTitle")
+        self.pl_count_badge = QLabel("")
+        self.pl_count_badge.setObjectName("PillBadge")
+        self.btn_pl_all = FluentButton("", variant="subtle")
+        self.btn_pl_all.setMinimumHeight(28)
+        self.btn_pl_all.clicked.connect(lambda: self._set_all_playlist_items(True))
+        self.btn_pl_none = FluentButton("", variant="subtle")
+        self.btn_pl_none.setMinimumHeight(28)
+        self.btn_pl_none.clicked.connect(lambda: self._set_all_playlist_items(False))
+
+        pl_hdr_row.addWidget(self.pl_header_lbl)
+        pl_hdr_row.addWidget(self.pl_count_badge)
+        pl_hdr_row.addStretch(1)
+        pl_hdr_row.addWidget(self.btn_pl_all)
+        pl_hdr_row.addWidget(self.btn_pl_none)
+        pl_lay.addLayout(pl_hdr_row)
+
+        self.pl_scroll = QScrollArea()
+        self.pl_scroll.setWidgetResizable(True)
+        self.pl_scroll.setFixedHeight(190)
+        self.pl_list_host = QWidget()
+        self.pl_list_layout = QVBoxLayout(self.pl_list_host)
+        self.pl_list_layout.setContentsMargins(2, 2, 6, 2)
+        self.pl_list_layout.setSpacing(4)
+        self.pl_list_layout.addStretch(1)
+        self.pl_scroll.setWidget(self.pl_list_host)
+        pl_lay.addWidget(self.pl_scroll)
+
+        prev_outer.addWidget(self.playlist_panel)
 
         url_lay.addWidget(self.preview_section)
         layout.addWidget(url_card)
@@ -690,7 +753,6 @@ class StreamVaultApp(FluentWindow):
         self.adv_header_lbl.setObjectName("SectionTitle")
         adv_lay.addWidget(self.adv_header_lbl)
 
-        # Collapsible Video-only Encoding Controls
         self.video_adv_section = CollapsibleSection(expanded=True, duration_ms=220)
         vadv_lay = QVBoxLayout(self.video_adv_section.contentWidget())
         vadv_lay.setContentsMargins(0, 0, 0, 0)
@@ -733,7 +795,6 @@ class StreamVaultApp(FluentWindow):
         vadv_lay.addWidget(CardDivider())
         adv_lay.addWidget(self.video_adv_section)
 
-        # Download Path Row
         path_row = QHBoxLayout()
         path_row.setSpacing(8)
         path_row.addWidget(FluentIconLabel("folder", size=16, muted=True))
@@ -753,21 +814,18 @@ class StreamVaultApp(FluentWindow):
 
         adv_lay.addWidget(CardDivider())
 
-        # Toggles 2x2 Grid
         toggles_grid = QGridLayout()
         toggles_grid.setHorizontalSpacing(28)
         toggles_grid.setVerticalSpacing(10)
         self.tog_thumb, self.tog_thumb_lbl = self._make_grid_toggle(True, toggles_grid, 0, 0)
         self.tog_meta, self.tog_meta_lbl = self._make_grid_toggle(True, toggles_grid, 0, 1)
-        self.tog_playlist, self.tog_playlist_lbl = self._make_grid_toggle(True, toggles_grid, 1, 0)
-        self.tog_subs, self.tog_subs_lbl = self._make_grid_toggle(False, toggles_grid, 1, 1)
         toggles_grid.setColumnStretch(0, 1)
         toggles_grid.setColumnStretch(1, 1)
         adv_lay.addLayout(toggles_grid)
 
         layout.addWidget(adv_card)
 
-        # 4. Action & Progress Card
+        # 4. Action, Progress & Advanced Activity Log Card
         prog_card = FluentCard()
         prog_lay = QVBoxLayout(prog_card)
         prog_lay.setContentsMargins(16, 16, 16, 16)
@@ -802,25 +860,78 @@ class StreamVaultApp(FluentWindow):
         self.progress_bar.setValue(0)
         prog_lay.addWidget(self.progress_bar)
 
-        # Animated InfoBar for completion / errors
         self.info_bar = FluentInfoBar()
         self.info_bar.actionClicked.connect(self._open_download_dir)
         prog_lay.addWidget(self.info_bar)
 
-        # Collapsible Activity Log Drawer
+        # Advanced Activity Log Drawer
         log_hdr_row = QHBoxLayout()
+        log_hdr_row.setSpacing(10)
         self.btn_toggle_log = FluentButton("", variant="subtle", icon_name="chevron_down")
         self.btn_toggle_log.clicked.connect(self._toggle_log_drawer)
+        self.log_stats_badge = QLabel("")
+        self.log_stats_badge.setObjectName("PillBadge")
         log_hdr_row.addWidget(self.btn_toggle_log)
+        log_hdr_row.addWidget(self.log_stats_badge)
         log_hdr_row.addStretch(1)
         prog_lay.addLayout(log_hdr_row)
 
-        self.log_section = CollapsibleSection(expanded=False, duration_ms=200)
+        self.log_section = CollapsibleSection(expanded=False, duration_ms=220)
         log_inner_lay = QVBoxLayout(self.log_section.contentWidget())
-        log_inner_lay.setContentsMargins(0, 4, 0, 0)
-        self.log_box = QPlainTextEdit()
+        log_inner_lay.setContentsMargins(0, 6, 0, 0)
+        log_inner_lay.setSpacing(8)
+
+        log_toolbar = QHBoxLayout()
+        log_toolbar.setSpacing(8)
+
+        self.log_filter_input = QLineEdit()
+        self.log_filter_input.setClearButtonEnabled(True)
+        self.log_filter_input.textChanged.connect(self._rerender_logs)
+        log_toolbar.addWidget(self.log_filter_input, 1)
+
+        self.log_level_combo = FluentComboBox()
+        self.log_level_combo.setMinimumWidth(138)
+        self.log_level_combo.addItem("", "all")
+        self.log_level_combo.addItem("", "info")
+        self.log_level_combo.addItem("", "warn")
+        self.log_level_combo.currentIndexChanged.connect(self._rerender_logs)
+        log_toolbar.addWidget(self.log_level_combo)
+
+        self.tog_log_verbose_lbl = QLabel()
+        self.tog_log_verbose_lbl.setObjectName("MutedLabel")
+        self.tog_log_verbose = FluentToggle(checked=self.cfg.log_verbose)
+        self.tog_log_verbose.toggled.connect(self._on_log_verbose_toggled)
+        log_toolbar.addWidget(self.tog_log_verbose_lbl)
+        log_toolbar.addWidget(self.tog_log_verbose)
+
+        self.tog_log_autoscroll_lbl = QLabel()
+        self.tog_log_autoscroll_lbl.setObjectName("MutedLabel")
+        self.tog_log_autoscroll = FluentToggle(checked=True)
+        log_toolbar.addWidget(self.tog_log_autoscroll_lbl)
+        log_toolbar.addWidget(self.tog_log_autoscroll)
+
+        self.btn_log_copy = FluentButton("", variant="standard")
+        self.btn_log_copy.setMinimumHeight(30)
+        self.btn_log_copy.clicked.connect(self._copy_logs)
+        self.btn_log_export = FluentButton("", variant="standard")
+        self.btn_log_export.setMinimumHeight(30)
+        self.btn_log_export.clicked.connect(self._export_logs)
+        self.btn_log_clear = FluentButton("", variant="subtle", icon_name="trash")
+        self.btn_log_clear.setMinimumHeight(30)
+        self.btn_log_clear.clicked.connect(self._clear_logs)
+
+        log_toolbar.addWidget(self.btn_log_copy)
+        log_toolbar.addWidget(self.btn_log_export)
+        log_toolbar.addWidget(self.btn_log_clear)
+        log_inner_lay.addLayout(log_toolbar)
+
+        self.log_box = QTextEdit()
         self.log_box.setReadOnly(True)
-        self.log_box.setFixedHeight(104)
+        self.log_box.setMinimumHeight(180)
+        self.log_box.setMaximumHeight(240)
+        mono_font = QFont("Cascadia Mono", 9)
+        mono_font.setStyleHint(QFont.Monospace)
+        self.log_box.setFont(mono_font)
         log_inner_lay.addWidget(self.log_box)
         prog_lay.addWidget(self.log_section)
 
@@ -880,7 +991,6 @@ class StreamVaultApp(FluentWindow):
         self.history_container = QVBoxLayout()
         self.history_container.setSpacing(10)
 
-        # Empty State Card
         self.history_empty_card = FluentCard()
         empty_lay = QVBoxLayout(self.history_empty_card)
         empty_lay.setContentsMargins(24, 36, 24, 36)
@@ -918,7 +1028,6 @@ class StreamVaultApp(FluentWindow):
         hdr_text.addWidget(self.set_sub_lbl)
         layout.addLayout(hdr_text)
 
-        # Personalization Card (Theme + Language + Spotify Matching)
         pref_card = FluentCard()
         pref_lay = QVBoxLayout(pref_card)
         pref_lay.setContentsMargins(18, 16, 18, 16)
@@ -943,7 +1052,6 @@ class StreamVaultApp(FluentWindow):
 
         pref_lay.addWidget(CardDivider())
 
-        # Language Selector Row
         lang_row = QHBoxLayout()
         lang_row.setSpacing(14)
         lang_row.addWidget(FluentIconLabel("globe", size=20, accent=True))
@@ -967,7 +1075,6 @@ class StreamVaultApp(FluentWindow):
 
         pref_lay.addWidget(CardDivider())
 
-        # Strict Spotify Matching Toggle Row
         strict_row = QHBoxLayout()
         strict_row.setSpacing(14)
         strict_row.addWidget(FluentIconLabel("audio", size=20, accent=True))
@@ -999,7 +1106,6 @@ class StreamVaultApp(FluentWindow):
         comp_lay.addWidget(self.set_comp_header)
         comp_lay.addWidget(CardDivider())
 
-        # FFmpeg Row
         ff_row = QHBoxLayout()
         ff_text = QVBoxLayout()
         ff_text.setSpacing(2)
@@ -1017,7 +1123,6 @@ class StreamVaultApp(FluentWindow):
 
         comp_lay.addWidget(CardDivider())
 
-        # yt-dlp Row
         yt_row = QHBoxLayout()
         yt_text = QVBoxLayout()
         yt_text.setSpacing(2)
@@ -1035,7 +1140,6 @@ class StreamVaultApp(FluentWindow):
 
         comp_lay.addWidget(CardDivider())
 
-        # Config Path Row
         cfg_row = QHBoxLayout()
         cfg_text = QVBoxLayout()
         cfg_text.setSpacing(2)
@@ -1051,17 +1155,13 @@ class StreamVaultApp(FluentWindow):
         comp_lay.addWidget(CardDivider())
 
         btn_row = QHBoxLayout()
-        self.btn_recheck = FluentButton("", icon_name="search")
-        self.btn_recheck.clicked.connect(self._refresh_dep_status)
         self.btn_repair = FluentButton("", variant="accent", icon_name="download")
         self.btn_repair.clicked.connect(self._repair_from_release)
-        btn_row.addWidget(self.btn_recheck)
         btn_row.addStretch(1)
         btn_row.addWidget(self.btn_repair)
         comp_lay.addLayout(btn_row)
         layout.addWidget(comp_card)
 
-        # About Card
         about_card = FluentCard(alt=True)
         about_lay = QHBoxLayout(about_card)
         about_lay.setContentsMargins(18, 14, 18, 14)
@@ -1077,14 +1177,12 @@ class StreamVaultApp(FluentWindow):
     def _retranslate_ui(self) -> None:
         self.setWindowTitle(self._t("win_title", app=APP_NAME))
 
-        # Navigation Rail
         self.btn_nav_toggle.setToolTip(self._t("nav_toggle_tip"))
         self.btn_nav_download.setLabel(self._t("nav_download"))
         self.btn_nav_history.setLabel(self._t("nav_history"))
         self.btn_nav_settings.setLabel(self._t("nav_settings"))
         self.dep_hdr.setText(self._t("engine_status"))
 
-        # Downloader Page
         self.dl_title_lbl.setText(self._t("dl_title"))
         self.dl_sub_lbl.setText(self._t("dl_subtitle"))
         self.url_input.setPlaceholderText(self._t("url_placeholder"))
@@ -1092,6 +1190,11 @@ class StreamVaultApp(FluentWindow):
         self.btn_fetch.setText(
             self._t("btn_fetching" if not self.btn_fetch.isEnabled() else "btn_fetch")
         )
+
+        self.pl_header_lbl.setText(self._t("pl_select_header"))
+        self.btn_pl_all.setText(self._t("pl_select_all"))
+        self.btn_pl_none.setText(self._t("pl_deselect_all"))
+        self._update_playlist_count_badge()
 
         self.fmt_header_lbl.setText(self._t("fmt_header"))
         self.lbl_mode.setText(self._t("lbl_mode"))
@@ -1118,19 +1221,27 @@ class StreamVaultApp(FluentWindow):
 
         self.tog_thumb_lbl.setText(self._t("tog_thumb"))
         self.tog_meta_lbl.setText(self._t("tog_meta"))
-        self.tog_playlist_lbl.setText(self._t("tog_playlist"))
-        self.tog_subs_lbl.setText(self._t("tog_subs"))
 
         self.btn_cancel.setText(self._t("btn_cancel"))
         self.btn_download.setText(self._t("btn_download"))
         self.btn_toggle_log.setText(self._t("btn_activity_log"))
+
+        self.log_filter_input.setPlaceholderText(self._t("log_filter_placeholder"))
+        self.log_level_combo.setItemText(0, self._t("log_level_all"))
+        self.log_level_combo.setItemText(1, self._t("log_level_info"))
+        self.log_level_combo.setItemText(2, self._t("log_level_warn"))
+        self.tog_log_verbose_lbl.setText(self._t("log_verbose"))
+        self.tog_log_autoscroll_lbl.setText(self._t("log_autoscroll"))
+        self.btn_log_copy.setText(self._t("log_copy"))
+        self.btn_log_export.setText(self._t("log_export"))
+        self.btn_log_clear.setText(self._t("log_clear"))
         self.log_box.setPlaceholderText(self._t("log_placeholder"))
+        self._update_log_stats_badge()
 
         key, kw = self._status_state
         if key:
             self.status_lbl.setText(self._t(key, **kw))
 
-        # History Page
         self.hist_title_lbl.setText(self._t("hist_title"))
         self.hist_sub_lbl.setText(self._t("hist_subtitle"))
         self.btn_clear_history.setText(self._t("btn_clear"))
@@ -1141,7 +1252,6 @@ class StreamVaultApp(FluentWindow):
             btn_folder.setText(self._t("btn_folder"))
             btn_open.setText(self._t("btn_open_file"))
 
-        # Settings Page
         self.set_title_lbl.setText(self._t("set_title"))
         self.set_sub_lbl.setText(self._t("set_subtitle"))
         self.set_dark_title.setText(self._t("set_dark_title"))
@@ -1154,7 +1264,6 @@ class StreamVaultApp(FluentWindow):
         self.ff_title_lbl.setText(self._t("set_ff_title"))
         self.yt_title_lbl.setText(self._t("set_yt_title"))
         self.cfg_title_lbl.setText(self._t("set_cfg_title"))
-        self.btn_recheck.setText(self._t("btn_recheck"))
         self.btn_repair.setText(self._t("btn_repair"))
         self.about_lbl.setText(self._t("about_text", app=APP_NAME, ver=APP_VERSION))
 
@@ -1186,9 +1295,8 @@ class StreamVaultApp(FluentWindow):
         self.path_input.setText(self.cfg.download_dir)
         self.tog_thumb.setChecked(self.cfg.embed_thumbnail)
         self.tog_meta.setChecked(self.cfg.embed_metadata)
-        self.tog_playlist.setChecked(self.cfg.allow_playlists)
-        self.tog_subs.setChecked(self.cfg.download_subtitles)
         self.tog_strict_spotify.setChecked(self.cfg.strict_spotify_match)
+        self.tog_log_verbose.setChecked(self.cfg.log_verbose)
 
         l_idx = self.lang_combo.findData(self.cfg.language)
         if l_idx < 0:
@@ -1221,7 +1329,6 @@ class StreamVaultApp(FluentWindow):
             q_idx = self.quality_combo.findData(self.cfg.audio_quality)
             self.quality_combo.setCurrentIndex(max(0, q_idx))
             self.codec_combo.setEnabled(False)
-            self.tog_subs.setEnabled(False)
             self.video_adv_section.setExpanded(False, animate=animate)
         else:
             for fmt in ["mp4", "mkv", "webm"]:
@@ -1235,7 +1342,6 @@ class StreamVaultApp(FluentWindow):
             q_idx = self.quality_combo.findData(self.cfg.video_quality)
             self.quality_combo.setCurrentIndex(max(0, q_idx))
             self.codec_combo.setEnabled(True)
-            self.tog_subs.setEnabled(True)
             self.video_adv_section.setExpanded(True, animate=animate)
 
         self.filetype_combo.blockSignals(False)
@@ -1288,22 +1394,42 @@ class StreamVaultApp(FluentWindow):
         self.cfg.download_dir = self.path_input.text()
         self.cfg.embed_thumbnail = self.tog_thumb.isChecked()
         self.cfg.embed_metadata = self.tog_meta.isChecked()
-        self.cfg.allow_playlists = self.tog_playlist.isChecked()
-        self.cfg.download_subtitles = self.tog_subs.isChecked()
         self.cfg.strict_spotify_match = self.tog_strict_spotify.isChecked()
+        self.cfg.log_verbose = self.tog_log_verbose.isChecked()
         self.cfg.save()
 
     def _on_url_changed(self, text: str) -> None:
-        if not text.strip() and self.preview_section.isExpanded():
-            self.preview_section.setExpanded(False)
-        if is_spotify_url(text):
+        clean = text.strip()
+        if not clean:
+            self._auto_inspect_timer.stop()
+            self._last_preview = None
+            self._last_preview_url = ""
+            self._clear_playlist_panel()
+            if self.preview_section.isExpanded():
+                self.preview_section.setExpanded(False)
+            return
+
+        if clean != self._last_preview_url:
+            self._last_preview = None
+            self._clear_playlist_panel()
+
+        if is_spotify_url(clean):
             idx = self.mode_control.findData("audio")
             if idx >= 0 and self.mode_control.currentIndex() != idx:
                 self.mode_control.setCurrentIndex(idx)
 
+        if clean.startswith(("http://", "https://")) and clean != self._last_preview_url:
+            self._auto_inspect_timer.start()
+
+    def _on_auto_inspect_timeout(self) -> None:
+        url = self.url_input.text().strip()
+        if url and url != self._last_preview_url and self.btn_fetch.isEnabled():
+            self._fetch_info()
+
     def _paste_url(self) -> None:
         clip = QApplication.clipboard().text().strip()
         if clip:
+            self._auto_inspect_timer.stop()
             self.url_input.setText(clip)
             self._fetch_info()
 
@@ -1326,18 +1452,76 @@ class StreamVaultApp(FluentWindow):
         self.cfg.save()
         self.apply_theme(theme)
         self.info_bar._refresh_style()
+        self._rerender_logs()
 
     def _set_status(self, key: str, **kwargs: object) -> None:
         self._status_state = (key, dict(kwargs))
         self.status_lbl.setText(self._t(key, **kwargs))
 
+    def _clear_playlist_panel(self) -> None:
+        for _, cb in self._playlist_checks:
+            row_w = cb.parentWidget()
+            if row_w:
+                self.pl_list_layout.removeWidget(row_w)
+                row_w.deleteLater()
+        self._playlist_checks.clear()
+        self.playlist_panel.setVisible(False)
+        self._update_playlist_count_badge()
+
+    def _populate_playlist_panel(self, entries: list[PlaylistEntry]) -> None:
+        self._clear_playlist_panel()
+        if not entries:
+            return
+
+        for entry in entries:
+            row_w = QWidget()
+            row_lay = QHBoxLayout(row_w)
+            row_lay.setContentsMargins(4, 2, 4, 2)
+            row_lay.setSpacing(10)
+
+            label = f"#{entry.index}  {entry.title}"
+            if entry.subtitle:
+                label += f" — {entry.subtitle}"
+            cb = FluentCheckBox(label, checked=True, parent=row_w)
+            cb.toggled.connect(lambda _checked: self._update_playlist_count_badge())
+            row_lay.addWidget(cb, 1)
+
+            dur_str = _format_duration(entry.duration_sec)
+            if dur_str:
+                dur_lbl = QLabel(dur_str)
+                dur_lbl.setObjectName("MutedLabel")
+                row_lay.addWidget(dur_lbl)
+
+            self.pl_list_layout.insertWidget(self.pl_list_layout.count() - 1, row_w)
+            self._playlist_checks.append((entry.index, cb))
+
+        self.playlist_panel.setVisible(True)
+        self._update_playlist_count_badge()
+
+    def _set_all_playlist_items(self, checked: bool) -> None:
+        for _, cb in self._playlist_checks:
+            cb.blockSignals(True)
+            cb.setChecked(checked)
+            cb.blockSignals(False)
+        self._update_playlist_count_badge()
+
+    def _update_playlist_count_badge(self) -> None:
+        total = len(self._playlist_checks)
+        if total == 0:
+            self.pl_count_badge.setText("")
+            return
+        sel = sum(1 for _, cb in self._playlist_checks if cb.isChecked())
+        self.pl_count_badge.setText(self._t("pl_selected_count", sel=sel, total=total))
+
     def _fetch_info(self) -> None:
         url = self.url_input.text().strip()
         if not url:
             return
+        self._auto_inspect_timer.stop()
         self.btn_fetch.setEnabled(False)
         self.btn_fetch.setText(self._t("btn_fetching"))
         self.inspect_spinner.start()
+        self._append_log("INFO", "NETWORK", f"Inspecting URL: {url}")
 
         self._inspect_thread = QThread(self)
         self._inspect_worker = InspectWorker(url)
@@ -1349,10 +1533,16 @@ class StreamVaultApp(FluentWindow):
         self._inspect_worker.failed.connect(self._inspect_thread.quit)
         self._inspect_thread.start()
 
-    def _on_inspect_done(self, preview: MediaPreview, thumb_bytes: bytes | None) -> None:
+    def _on_inspect_done(self, url: str, preview: MediaPreview, thumb_bytes: bytes | None) -> None:
         self.btn_fetch.setEnabled(True)
         self.btn_fetch.setText(self._t("btn_fetch"))
         self.inspect_spinner.stop()
+
+        if url != self.url_input.text().strip():
+            return
+
+        self._last_preview_url = url
+        self._last_preview = preview
 
         self.prev_title.setText(preview.title)
         self.prev_sub.setText(preview.subtitle)
@@ -1390,20 +1580,44 @@ class StreamVaultApp(FluentWindow):
             self.thumb_label.setPixmap(QPixmap())
             self.thumb_label.setText("Audio" if preview.source == "spotify" else "Video")
 
+        if preview.is_playlist and preview.entries:
+            self._populate_playlist_panel(preview.entries)
+            self._append_log(
+                "SUCCESS",
+                "NETWORK",
+                f"Detected {preview.source} playlist '{preview.title}' ({len(preview.entries)} items).",
+            )
+        else:
+            self._clear_playlist_panel()
+            self._append_log("SUCCESS", "NETWORK", f"Detected {preview.source} media: {preview.title}")
+
         self.preview_section.setExpanded(True)
 
-    def _on_inspect_failed(self, err: str) -> None:
+    def _on_inspect_failed(self, _url: str, err: str) -> None:
         self.btn_fetch.setEnabled(True)
         self.btn_fetch.setText(self._t("btn_fetch"))
         self.inspect_spinner.stop()
         self.info_bar.showMessage(self._t("msg_fetch_err", err=err), severity="warning")
-        self.log_box.appendPlainText(f"Info fetch error: {err}")
+        self._append_log("ERROR", "NETWORK", f"Info fetch error: {err}")
 
     def _start_download(self) -> None:
         url = self.url_input.text().strip()
         if not url:
             self.info_bar.showMessage(self._t("msg_enter_url"), severity="warning")
             return
+
+        selected_indices: list[int] | None = None
+        if (
+            self._last_preview is not None
+            and self._last_preview.is_playlist
+            and self._last_preview_url == url
+            and self._playlist_checks
+        ):
+            selected_indices = [idx for idx, cb in self._playlist_checks if cb.isChecked()]
+            if not selected_indices:
+                self.info_bar.showMessage(self._t("msg_select_one"), severity="warning")
+                return
+
         self._save_ui_to_config()
         self._cancel_event.clear()
         self.info_bar.setExpanded(False)
@@ -1412,16 +1626,22 @@ class StreamVaultApp(FluentWindow):
         self.dl_spinner.start()
         self.progress_bar.setValue(0)
         self.progress_bar.setIndeterminate(True)
-        self.log_box.clear()
         self._set_status("status_starting")
         self.speed_eta_lbl.setText("")
 
+        self._append_log("INFO", "SYSTEM", f"Queued download: {url}")
+
         self._dl_thread = QThread(self)
-        self._dl_worker = DownloadWorker(url, self.cfg, self._cancel_event)
+        self._dl_worker = DownloadWorker(
+            url,
+            self.cfg,
+            self._cancel_event,
+            selected_indices=selected_indices,
+        )
         self._dl_worker.moveToThread(self._dl_thread)
         self._dl_thread.started.connect(self._dl_worker.run)
         self._dl_worker.progress.connect(self._on_dl_progress)
-        self._dl_worker.log.connect(self.log_box.appendPlainText)
+        self._dl_worker.log.connect(self._append_log)
         self._dl_worker.finished.connect(self._on_dl_finished)
         self._dl_worker.cancelled.connect(self._on_dl_cancelled)
         self._dl_worker.failed.connect(self._on_dl_failed)
@@ -1433,6 +1653,7 @@ class StreamVaultApp(FluentWindow):
         self._cancel_event.set()
         self._set_status("status_cancelling")
         self.btn_cancel.setEnabled(False)
+        self._append_log("WARN", "SYSTEM", "Cancellation requested by user.")
 
     def _on_dl_progress(self, pct: float, status: str, speed: str, eta: str) -> None:
         val = int(max(0, min(100, pct)))
@@ -1459,7 +1680,7 @@ class StreamVaultApp(FluentWindow):
             action_text=self._t("btn_open_folder"),
         )
         for f in files:
-            self.log_box.appendPlainText(f"Saved: {f}")
+            self._append_log("SUCCESS", "SYSTEM", f"Saved: {f}")
             self._add_history_item(Path(f))
 
     def _on_dl_cancelled(self) -> None:
@@ -1471,6 +1692,7 @@ class StreamVaultApp(FluentWindow):
         self.speed_eta_lbl.setText("")
         self._set_status("status_cancelled")
         self.info_bar.showMessage(self._t("msg_cancelled"), severity="info")
+        self._append_log("WARN", "SYSTEM", "Download cancelled.")
 
     def _on_dl_failed(self, err: str) -> None:
         self.btn_download.setEnabled(True)
@@ -1481,9 +1703,129 @@ class StreamVaultApp(FluentWindow):
         self.speed_eta_lbl.setText("")
         self._set_status("status_failed")
         self.info_bar.showMessage(self._t("msg_failed", err=err), severity="error")
-        self.log_box.appendPlainText(f"Error: {err}")
+        self._append_log("ERROR", "SYSTEM", f"Download failed: {err}")
         if not self.log_section.isExpanded():
             self._toggle_log_drawer()
+
+    # --- Advanced Activity Log Helpers ---
+
+    def _on_log_verbose_toggled(self, _checked: bool) -> None:
+        self._save_ui_to_config()
+        self._rerender_logs()
+
+    def _record_matches_filter(self, level: str, stage: str, msg: str) -> bool:
+        if level == "DEBUG" and not self.tog_log_verbose.isChecked():
+            return False
+        min_mode = str(self.log_level_combo.currentData() or "all")
+        if min_mode == "info" and level == "DEBUG":
+            return False
+        if min_mode == "warn" and level not in ("WARN", "ERROR"):
+            return False
+        q = self.log_filter_input.text().strip().lower()
+        if q:
+            hay = f"{level} {stage} {msg}".lower()
+            if q not in hay:
+                return False
+        return True
+
+    def _format_log_html(self, ts: str, level: str, stage: str, msg: str) -> str:
+        p = PALETTES[self.theme_mode]
+        level_colors = {
+            "DEBUG": p["text_muted"],
+            "INFO": p["accent"],
+            "SUCCESS": p["success"],
+            "WARN": p["warning"],
+            "ERROR": p["danger"],
+        }
+        lvl_col = level_colors.get(level, p["text_sec"])
+        ts_col = p["text_muted"]
+        stg_col = p["text_sec"]
+        msg_col = p["text"] if level != "DEBUG" else p["text_sec"]
+
+        return (
+            f'<div style="margin: 1px 0; white-space: pre-wrap;">'
+            f'<span style="color:{ts_col};">[{html.escape(ts)}]</span> '
+            f'<span style="color:{lvl_col}; font-weight:700;">[{html.escape(level):<7}]</span> '
+            f'<span style="color:{stg_col}; font-weight:600;">[{html.escape(stage)}]</span> '
+            f'<span style="color:{msg_col};">{html.escape(msg)}</span>'
+            f"</div>"
+        )
+
+    def _append_log(self, level: str, stage: str, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        lvl = (level or "INFO").upper()
+        stg = (stage or "SYSTEM").upper()
+        msg = str(message or "").strip()
+        if not msg:
+            return
+
+        self._log_records.append((ts, lvl, stg, msg))
+        if len(self._log_records) > 2000:
+            self._log_records = self._log_records[-2000:]
+
+        self._update_log_stats_badge()
+
+        if self._record_matches_filter(lvl, stg, msg):
+            cursor = self.log_box.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            cursor.insertHtml(self._format_log_html(ts, lvl, stg, msg))
+            cursor.insertBlock()
+            if self.tog_log_autoscroll.isChecked():
+                sb = self.log_box.verticalScrollBar()
+                sb.setValue(sb.maximum())
+
+    def _rerender_logs(self) -> None:
+        self.log_box.clear()
+        chunks = [
+            self._format_log_html(ts, lvl, stg, msg)
+            for ts, lvl, stg, msg in self._log_records
+            if self._record_matches_filter(lvl, stg, msg)
+        ]
+        if chunks:
+            self.log_box.setHtml("".join(chunks))
+            if self.tog_log_autoscroll.isChecked():
+                sb = self.log_box.verticalScrollBar()
+                sb.setValue(sb.maximum())
+
+    def _update_log_stats_badge(self) -> None:
+        total = len(self._log_records)
+        errs = sum(1 for _, lvl, _, _ in self._log_records if lvl == "ERROR")
+        if errs:
+            self.log_stats_badge.setText(self._t("log_events_errors", n=total, err=errs))
+        else:
+            self.log_stats_badge.setText(self._t("log_events_count", n=total))
+
+    def _plain_log_text(self) -> str:
+        return "\n".join(
+            f"[{ts}] [{lvl}] [{stg}] {msg}"
+            for ts, lvl, stg, msg in self._log_records
+            if self._record_matches_filter(lvl, stg, msg)
+        )
+
+    def _copy_logs(self) -> None:
+        text = self._plain_log_text()
+        if text:
+            QApplication.clipboard().setText(text)
+            self.info_bar.showMessage(self._t("log_copied"), severity="info")
+
+    def _export_logs(self) -> None:
+        default_name = f"streamvault-log-{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            self._t("log_export"),
+            str(Path(self.cfg.download_dir) / default_name),
+            "Log Files (*.log *.txt);;All Files (*)",
+        )
+        if target:
+            all_lines = "\n".join(
+                f"[{ts}] [{lvl}] [{stg}] {msg}" for ts, lvl, stg, msg in self._log_records
+            )
+            Path(target).write_text(all_lines, encoding="utf-8")
+
+    def _clear_logs(self) -> None:
+        self._log_records.clear()
+        self.log_box.clear()
+        self._update_log_stats_badge()
 
     def _add_history_item(self, filepath: Path) -> None:
         self.history_empty_card.setVisible(False)

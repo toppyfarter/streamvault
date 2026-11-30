@@ -143,7 +143,7 @@ def draw_fluent_icon(
     color: QColor,
     stroke_width: float = 1.6,
 ) -> None:
-    """Draw crisp monochrome Windows 11 Fluent vector icons at any DPI."""
+    """Draw crisp monochrome Fluent vector icons at any DPI."""
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
     pen = QPen(color, stroke_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
@@ -338,7 +338,7 @@ class FluentIconLabel(QWidget):
 
 
 def apply_win11_dwm(widget: QWidget, theme: ThemeMode = "dark") -> None:
-    """Apply native Windows 11 DWM dark mode, rounded corners, and Mica backdrop."""
+    """Apply native DWM dark mode, rounded corners, and Mica backdrop."""
     if sys.platform != "win32":
         return
     try:
@@ -409,7 +409,7 @@ def build_qss(theme: ThemeMode) -> str:
         font-size: 11px;
         font-weight: 600;
     }}
-    QLineEdit, QPlainTextEdit {{
+    QLineEdit, QPlainTextEdit, QTextEdit {{
         background-color: {p['input_bg']};
         color: {p['text']};
         border: 1px solid {p['border_strong']};
@@ -420,11 +420,11 @@ def build_qss(theme: ThemeMode) -> str:
         selection-background-color: {p['accent']};
         selection-color: {p['accent_text']};
     }}
-    QLineEdit:hover, QPlainTextEdit:hover {{
+    QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover {{
         border: 1px solid {p['border_highlight']};
         border-bottom: 2px solid {p['text_sec']};
     }}
-    QLineEdit:focus, QPlainTextEdit:focus {{
+    QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
         border: 1px solid {p['border_strong']};
         border-bottom: 2px solid {p['accent']};
     }}
@@ -510,7 +510,7 @@ class CardDivider(QFrame):
 
 
 class FluentComboBox(QComboBox):
-    """Windows 11 ComboBox with smooth hover/open transitions and rotating chevron arrow."""
+    """ComboBox with smooth hover/open transitions and rotating chevron arrow."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -696,7 +696,7 @@ class FluentComboBox(QComboBox):
 
 
 class FluentCard(QFrame):
-    """Windows 11 rounded card container with subtle top elevation highlight and optional hover lift."""
+    """rounded card container with subtle top elevation highlight and optional hover lift."""
 
     def __init__(
         self,
@@ -764,7 +764,7 @@ class FluentCard(QFrame):
 
 
 class FluentButton(QPushButton):
-    """Animated Windows 11 WinUI 3 button ('standard', 'accent', 'danger', 'subtle')."""
+    """Animated WinUI 3 button ('standard', 'accent', 'danger', 'subtle')."""
 
     def __init__(
         self,
@@ -946,7 +946,7 @@ class FluentButton(QPushButton):
 
 
 class FluentToggle(QCheckBox):
-    """Animated Windows 11 WinUI 3 ToggleSwitch with color, position, and knob-scale animation."""
+    """Animated WinUI 3 ToggleSwitch with color, position, and knob-scale animation."""
 
     def __init__(self, checked: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1062,7 +1062,7 @@ class FluentToggle(QCheckBox):
 
 
 class FluentSegmentedControl(QWidget):
-    """Windows 11 segmented pill control with smoothly sliding indicator."""
+    """segmented pill control with smoothly sliding indicator."""
 
     currentIndexChanged = Signal(int)
 
@@ -1267,7 +1267,7 @@ class FluentSegmentedControl(QWidget):
 
 
 class FluentSlider(QSlider):
-    """Windows 11 WinUI 3 slider with animated expanding inner accent thumb."""
+    """WinUI 3 slider with animated expanding inner accent thumb."""
 
     def __init__(self, orientation=Qt.Horizontal, parent: QWidget | None = None) -> None:
         super().__init__(orientation, parent)
@@ -1308,7 +1308,7 @@ class FluentSlider(QSlider):
             self._anim.setStartValue(self._inner_r)
             self._anim.setEndValue(3.8)
             self._anim.start()
-            # Click-to-seek for smooth Windows 11 slider behavior
+            # Click-to-seek for smooth slider behavior
             span = max(1, self.width() - 20)
             ratio = max(0.0, min(1.0, (event.position().x() - 10.0) / span))
             val = self.minimum() + round(ratio * (self.maximum() - self.minimum()))
@@ -1357,7 +1357,7 @@ class FluentSlider(QSlider):
 
 
 class FluentProgressBar(QWidget):
-    """Animated Windows 11 progress bar with smooth interpolation, shimmer, and indeterminate mode."""
+    """Animated progress bar with smooth interpolation, shimmer, and indeterminate mode."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1482,7 +1482,7 @@ class FluentProgressBar(QWidget):
 
 
 class FluentSpinner(QWidget):
-    """Windows 11 WinUI 3 ProgressRing indeterminate spinner."""
+    """WinUI 3 ProgressRing indeterminate spinner."""
 
     def __init__(self, size: int = 18, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1630,7 +1630,7 @@ class CollapsibleSection(QWidget):
 
 
 class FluentInfoBar(CollapsibleSection):
-    """Windows 11 WinUI 3 InfoBar banner with animated reveal and dismiss."""
+    """WinUI 3 InfoBar banner with animated reveal and dismiss."""
 
     actionClicked = Signal()
 
@@ -1710,7 +1710,7 @@ class FluentInfoBar(CollapsibleSection):
 
 
 class NavRailButton(QPushButton):
-    """Windows 11 NavigationView item with vector icon, hover fade, and compact-mode support."""
+    """NavigationView item with vector icon, hover fade, and compact-mode support."""
 
     def __init__(self, icon_name: str, label: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1799,7 +1799,7 @@ class NavRailButton(QPushButton):
 
 
 class NavRail(QFrame):
-    """Windows 11 NavigationView rail with animated sliding accent indicator and collapsible width."""
+    """NavigationView rail with animated sliding accent indicator and collapsible width."""
 
     def __init__(self, expanded_width: int = 222, compact_width: int = 60, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1889,7 +1889,7 @@ class NavRail(QFrame):
         p = PALETTES[theme]
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(p["accent"]))
-        # Signature 3px Windows 11 floating indicator pill
+        # Signature 3px floating indicator pill
         painter.drawRoundedRect(QRectF(14.0, self._pill_y, 3.2, self._pill_h), 1.6, 1.6)
 
 
@@ -1958,7 +1958,7 @@ FadeStackedWidget = SlideFadeStackedWidget
 
 
 class FluentWindow(QMainWindow):
-    """Base Windows 11 Fluent Window with theme switching and DWM Mica."""
+    """Base Fluent Window with theme switching and DWM Mica."""
 
     theme_changed = Signal(str)
 
@@ -1977,3 +1977,63 @@ class FluentWindow(QMainWindow):
         apply_win11_dwm(self, theme)
         self.theme_changed.emit(theme)
         self.update()
+
+
+class FluentCheckBox(QCheckBox):
+    """Crisp WinUI 3 CheckBox with vector checkmark and smooth hover."""
+
+    def __init__(self, text: str = "", checked: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setChecked(checked)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(26)
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        w = 26 + (fm.horizontalAdvance(self.text()) + 8 if self.text() else 0)
+        return QSize(w, 26)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        theme = getattr(self.window(), "theme_mode", "dark")
+        p = PALETTES[theme]
+
+        box_sz = 18.0
+        box_y = (self.height() - box_sz) / 2.0
+        box_rect = QRectF(1.0, box_y, box_sz, box_sz)
+
+        if self.isChecked():
+            bg = QColor(p["accent"])
+            bd = bg
+        else:
+            bg = QColor(p["btn_hover"] if self.underMouse() else p["input_bg"])
+            bd = QColor(p["accent"] if self.underMouse() else p["border_strong"])
+
+        painter.setPen(QPen(bd, 1.2))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(box_rect, 4.5, 4.5)
+
+        if self.isChecked():
+            draw_fluent_icon(
+                painter,
+                "check",
+                QRectF(box_rect.x() + 2.5, box_rect.y() + 2.5, box_sz - 5.0, box_sz - 5.0),
+                QColor(p["accent_text"]),
+                stroke_width=2.0,
+            )
+
+        if self.text():
+            painter.setPen(QColor(p["text"] if self.isEnabled() else p["text_muted"]))
+            font = QFont("Segoe UI Variable Text", 10)
+            painter.setFont(font)
+            avail = max(10, self.width() - 28)
+            elided = painter.fontMetrics().elidedText(self.text(), Qt.ElideRight, avail)
+            painter.drawText(
+                QRectF(27.0, 0.0, float(avail), float(self.height())),
+                Qt.AlignVCenter | Qt.AlignLeft,
+                elided,
+            )

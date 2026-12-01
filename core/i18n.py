@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from core.i18n_extra import (
+    EXTRA_LANGUAGES,
+    FEATURE_TRANSLATIONS,
+    NEW_LANGUAGE_TRANSLATIONS,
+)
+
 LANGUAGES: list[tuple[str, str]] = [
     ("en", "English"),
     ("es", "Español (Spanish)"),
@@ -121,7 +127,24 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "dep_cli_mod": "CLI + Module",
         "dep_bundled": "Bundled Module",
         "btn_recheck": "Re-check Components",
-        "btn_repair": "Repair / Reinstall Latest",
+        "btn_repair": "Repair",
+        "pl_select_header": "Select Items to Download",
+        "pl_selected_count": "{sel} / {total} selected",
+        "pl_select_all": "Select All",
+        "pl_deselect_all": "Deselect All",
+        "msg_select_one": "Please select at least one item to download.",
+        "log_events_count": "{n} events",
+        "log_events_errors": "{n} events · {err} error(s)",
+        "log_filter_placeholder": "Filter activity log...",
+        "log_level_all": "All Levels",
+        "log_level_info": "Info & Above",
+        "log_level_warn": "Warnings & Errors",
+        "log_verbose": "Verbose",
+        "log_autoscroll": "Auto-scroll",
+        "log_copy": "Copy",
+        "log_export": "Export...",
+        "log_clear": "Clear",
+        "log_copied": "Activity log copied to clipboard.",
         "set_strict_title": "Strict Spotify Track Matching",
         "set_strict_sub": "Verify exact song title & artist (or '<Artist> - Topic' channel) to prevent playlist mismatches.",
         "upd_checking": "Checking for updates...",
@@ -2780,7 +2803,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 
 _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
     "es": {
-        "btn_repair": "Reparar / Reinstalar última versión",
+        "btn_repair": "Reparar",
         "set_strict_title": "Coincidencia estricta de Spotify",
         "set_strict_sub": "Verifica título y artista exactos (o canal '<Artista> - Topic') para evitar errores en listas.",
         "upd_checking": "Buscando actualizaciones...",
@@ -2794,7 +2817,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "Error al buscar actualizaciones: {err}",
     },
     "fr": {
-        "btn_repair": "Réparer / Réinstaller la dernière version",
+        "btn_repair": "Réparer",
         "set_strict_title": "Correspondance stricte Spotify",
         "set_strict_sub": "Vérifie le titre et l'artiste exacts (ou chaîne '<Artiste> - Topic') pour éviter les erreurs.",
         "upd_checking": "Recherche de mises à jour...",
@@ -2808,7 +2831,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "Échec de vérification : {err}",
     },
     "de": {
-        "btn_repair": "Reparieren / Neueste Version installieren",
+        "btn_repair": "Reparieren",
         "set_strict_title": "Strenger Spotify-Abgleich",
         "set_strict_sub": "Prüft exakten Titel & Künstler (oder '<Künstler> - Topic'), um Fehlzuordnungen zu vermeiden.",
         "upd_checking": "Suche nach Updates...",
@@ -2822,7 +2845,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "Update-Prüfung fehlgeschlagen: {err}",
     },
     "pt": {
-        "btn_repair": "Reparar / Reinstalar última versão",
+        "btn_repair": "Reparar",
         "set_strict_title": "Correspondência estrita do Spotify",
         "set_strict_sub": "Verifica título e artista exatos (ou canal '<Artista> - Topic') para evitar músicas erradas.",
         "upd_checking": "Verificando atualizações...",
@@ -2836,7 +2859,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "Falha ao verificar atualizações: {err}",
     },
     "vi": {
-        "btn_repair": "Sửa chữa / Cài lại bản mới nhất",
+        "btn_repair": "Sửa chữa",
         "set_strict_title": "Khớp bài hát Spotify nghiêm ngặt",
         "set_strict_sub": "Kiểm tra chính xác tên bài & nghệ sĩ (hoặc kênh '<Nghệ sĩ> - Topic') để tránh tải nhầm.",
         "upd_checking": "Đang kiểm tra bản cập nhật...",
@@ -2850,7 +2873,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "Kiểm tra cập nhật thất bại: {err}",
     },
     "ja": {
-        "btn_repair": "修復 / 最新リリースを再インストール",
+        "btn_repair": "修復",
         "set_strict_title": "Spotify 厳格マッチング",
         "set_strict_sub": "曲名とアーティスト（「<Artist> - Topic」含む）を厳密に照合し誤一致を防ぎます。",
         "upd_checking": "アップデートを確認中...",
@@ -2864,7 +2887,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "更新の確認に失敗しました: {err}",
     },
     "ko": {
-        "btn_repair": "복구 / 최신 릴리스 재설치",
+        "btn_repair": "복구",
         "set_strict_title": "엄격한 Spotify 트랙 일치",
         "set_strict_sub": "정확한 곡 제목과 아티스트('<Artist> - Topic' 포함)를 확인하여 오매칭을 방지합니다.",
         "upd_checking": "업데이트 확인 중...",
@@ -2878,7 +2901,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "업데이트 확인 실패: {err}",
     },
     "zh-CN": {
-        "btn_repair": "修复 / 重新安装最新版本",
+        "btn_repair": "修复",
         "set_strict_title": "严格匹配 Spotify 曲目",
         "set_strict_sub": "校验准确歌名与歌手（含 '<歌手> - Topic' 频道），防止歌单匹配错误。",
         "upd_checking": "正在检查更新...",
@@ -2892,7 +2915,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "检查更新失败：{err}",
     },
     "zh-TW": {
-        "btn_repair": "修復 / 重新安裝最新版本",
+        "btn_repair": "修復",
         "set_strict_title": "嚴格比對 Spotify 曲目",
         "set_strict_sub": "驗證準確歌名與歌手（含 '<歌手> - Topic' 頻道），避免歌單配對錯誤。",
         "upd_checking": "正在檢查更新...",
@@ -2906,7 +2929,7 @@ _EXTRA_TRANSLATIONS: dict[str, dict[str, str]] = {
         "upd_failed": "檢查更新失敗：{err}",
     },
     "ru": {
-        "btn_repair": "Восстановить / Переустановить последнюю версию",
+        "btn_repair": "Восстановить",
         "set_strict_title": "Строгий поиск треков Spotify",
         "set_strict_sub": "Проверять точное название и исполнителя (вкл. '<Artist> - Topic'), чтобы избежать ошибок.",
         "upd_checking": "Проверка обновлений...",
@@ -2925,8 +2948,31 @@ for _code, _extra in _EXTRA_TRANSLATIONS.items():
     if _code in TRANSLATIONS:
         TRANSLATIONS[_code].update(_extra)
 
+LANGUAGES.extend(EXTRA_LANGUAGES)
+SUPPORTED_LANGUAGE_CODES: set[str] = {code for code, _ in LANGUAGES}
 
-def tr(lang: str, key: str, **kwargs: object) -> str:
+for _code, _new_tbl in NEW_LANGUAGE_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_code, {}).update(_new_tbl)
+
+for _code, _feat_tbl in FEATURE_TRANSLATIONS.items():
+    TRANSLATIONS.setdefault(_code, {}).update(_feat_tbl)
+
+
+def get_language_display(code: str) -> str:
+    for c, name in LANGUAGES:
+        if c == code:
+            return name
+    return "English"
+
+
+def resolve_language(lang: str, detected_lang: str = "en") -> str:
+    """Resolve 'default' to the IP-detected language, or return a valid language code."""
+    if not lang or lang == "default":
+        return detected_lang if detected_lang in SUPPORTED_LANGUAGE_CODES else "en"
+    return lang if lang in SUPPORTED_LANGUAGE_CODES else "en"
+
+
+def tr(lang: str, key: str, /, **kwargs: object) -> str:
     """Translate `key` for `lang`, falling back to English if missing."""
     table = TRANSLATIONS.get(lang) or TRANSLATIONS["en"]
     text = table.get(key) or TRANSLATIONS["en"].get(key, key)

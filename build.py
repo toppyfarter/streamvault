@@ -46,7 +46,7 @@ def ensure_dependencies() -> None:
             "mutagen>=1.47.0",
             "pillow>=10.0.0",
         ]
-    cmd.append("pyinstaller")
+    cmd.append("pyinstaller>=6.10.0")
     subprocess.run(cmd, check=True)
     print("All required dependencies are installed.")
 
@@ -107,6 +107,35 @@ def ensure_ffmpeg() -> None:
     print("FFmpeg binaries extracted to bin/.")
 
 
+def _collect_windows_vc_runtime_args(sep: str) -> list[str]:
+    if sys.platform != "win32":
+        return []
+    import os
+
+    dll_names = (
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "concrt140.dll",
+    )
+    search_dirs = [
+        Path(sys.executable).resolve().parent,
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32",
+    ]
+    args: list[str] = []
+    seen: set[str] = set()
+    for name in dll_names:
+        for base in search_dirs:
+            cand = base / name
+            if cand.is_file() and name not in seen:
+                seen.add(name)
+                args.append(f"--add-binary={cand}{sep}.")
+                break
+    return args
+
+
 def build() -> None:
     ensure_dependencies()
     ensure_ffmpeg()
@@ -128,8 +157,16 @@ def build() -> None:
         f"--specpath={ROOT / 'build_app'}",
         "--collect-submodules=mutagen",
         "--collect-submodules=PIL",
+        "--collect-binaries=PySide6",
+        "--collect-binaries=shiboken6",
+        "--collect-data=PySide6",
+        "--hidden-import=PySide6.QtCore",
+        "--hidden-import=PySide6.QtGui",
+        "--hidden-import=PySide6.QtWidgets",
+        "--hidden-import=shiboken6",
         f"--add-binary={BIN_DIR / 'ffmpeg.exe'}{sep}.",
         f"--add-binary={BIN_DIR / 'ffprobe.exe'}{sep}.",
+        *_collect_windows_vc_runtime_args(sep),
         str(ROOT / "app.py"),
     ]
     subprocess.run(cmd, check=True)

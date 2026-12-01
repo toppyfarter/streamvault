@@ -22,6 +22,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -357,7 +358,7 @@ def apply_win11_dwm(widget: QWidget, theme: ThemeMode = "dark") -> None:
 
 
 def build_qss(theme: ThemeMode) -> str:
-    p = PALETTES[theme]
+    p = PALETTES.get(theme, PALETTES["dark"])
     return f"""
     QMainWindow, QWidget#RootWindow {{
         background-color: {p['bg']};
@@ -819,11 +820,13 @@ class FluentButton(QPushButton):
         self.update()
 
     def sizeHint(self) -> QSize:
-        fm = self.fontMetrics()
+        font = QFont("Segoe UI Variable Text", 10)
+        font.setWeight(QFont.DemiBold if self._variant in ("accent", "danger") else QFont.Medium)
+        fm = QFontMetrics(font)
         text = self.text()
-        w = fm.horizontalAdvance(text) + (32 if text else 16)
+        w = fm.horizontalAdvance(text) + (38 if text else 18)
         if self._icon_name:
-            w += 20 if text else 16
+            w += 22 if text else 16
         return QSize(max(34, w), 34)
 
     def enterEvent(self, event) -> None:
@@ -1409,7 +1412,6 @@ class FluentProgressBar(QWidget):
 
     def setValue(self, val: int) -> None:
         clamped = float(max(self._minimum, min(self._maximum, val)))
-        self._target_val = clamped
         if 0 < clamped < self._maximum:
             self._indeterminate = False
             if not self._timer.isActive():
@@ -1417,6 +1419,13 @@ class FluentProgressBar(QWidget):
         elif not self._indeterminate:
             self._timer.stop()
 
+        if abs(clamped - self._target_val) < 0.01 and (
+            self._val_anim.state() == QPropertyAnimation.Running
+            or abs(self._visual_val - clamped) < 0.01
+        ):
+            return
+
+        self._target_val = clamped
         self._val_anim.stop()
         self._val_anim.setStartValue(self._visual_val)
         self._val_anim.setEndValue(clamped)
@@ -1964,18 +1973,23 @@ class FluentWindow(QMainWindow):
 
     def __init__(self, title: str, theme: ThemeMode = "dark") -> None:
         super().__init__()
-        self.theme_mode: ThemeMode = theme
+        self.theme_mode: ThemeMode = "light" if theme == "light" else "dark"
         self.setWindowTitle(title)
         self.setObjectName("RootWindow")
-        self.apply_theme(theme)
+        self.apply_theme(self.theme_mode)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_win11_dwm(self, self.theme_mode)
 
     def apply_theme(self, theme: ThemeMode) -> None:
-        self.theme_mode = theme
+        self.theme_mode = "light" if theme == "light" else "dark"
         app = QApplication.instance()
         if app:
-            app.setStyleSheet(build_qss(theme))
-        apply_win11_dwm(self, theme)
-        self.theme_changed.emit(theme)
+            app.setStyleSheet(build_qss(self.theme_mode))
+        if self.isVisible():
+            apply_win11_dwm(self, self.theme_mode)
+        self.theme_changed.emit(self.theme_mode)
         self.update()
 
 

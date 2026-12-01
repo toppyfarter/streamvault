@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 APP_NAME = "StreamVault"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 APP_PUBLISHER = "StreamVault"
 
 
@@ -51,7 +51,7 @@ def find_binary(name: str) -> str | None:
 @dataclass
 class AppConfig:
     theme: str = "dark"
-    language: str = "en"
+    language: str = "default"
     download_dir: str = ""
     mode: str = "video"
     video_format: str = "mp4"
@@ -62,12 +62,17 @@ class AppConfig:
     compression_crf: int = 23
     embed_thumbnail: bool = True
     embed_metadata: bool = True
+    search_style: str = "strict"  # "simple", "strict", "ai-assisted"
+    ai_provider: str = "gemini"   # "gemini", "openai", "anthropic", "deepseek", "grok"
     strict_spotify_match: bool = True
     log_verbose: bool = False
 
     def __post_init__(self) -> None:
         if not self.download_dir:
             self.download_dir = str(get_default_download_dir())
+        if self.search_style not in ("simple", "strict", "ai-assisted"):
+            self.search_style = "strict" if self.strict_spotify_match else "simple"
+        self.strict_spotify_match = self.search_style == "strict"
 
     @classmethod
     def config_path(cls) -> Path:
@@ -81,6 +86,9 @@ class AppConfig:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 valid_fields = {f for f in cls.__dataclass_fields__}
                 filtered = {k: v for k, v in raw.items() if k in valid_fields}
+                # Migrate legacy config without search_style
+                if "search_style" not in raw and "strict_spotify_match" in raw:
+                    filtered["search_style"] = "strict" if raw["strict_spotify_match"] else "simple"
                 return cls(**filtered)
             except Exception:
                 pass
@@ -89,5 +97,6 @@ class AppConfig:
         return cfg
 
     def save(self) -> None:
+        self.strict_spotify_match = self.search_style == "strict"
         path = self.config_path()
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")

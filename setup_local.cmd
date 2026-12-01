@@ -19,9 +19,13 @@ echo.
 :: 1. Ensure Visual C++ Runtime & Python 3.10+
 :: ------------------------------------------------------------------
 echo [1/4] Checking Visual C++ Runtime ^& Python...
+set "VCREDIST_OK=0"
 reg query "HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" /v Installed 2>nul | find "0x1" >nul
-if errorlevel 1 (
-    echo   Installing Microsoft Visual C++ x64 Runtime...
+if not errorlevel 1 (
+    if exist "%SystemRoot%\System32\vcruntime140.dll" if exist "%SystemRoot%\System32\vcruntime140_1.dll" if exist "%SystemRoot%\System32\msvcp140_1.dll" set "VCREDIST_OK=1"
+)
+if not "!VCREDIST_OK!"=="1" (
+    echo   Installing/updating Microsoft Visual C++ x64 Runtime...
     set "VC_EXE=%TEMP%\vc_redist.x64.exe"
     call :download_file "https://aka.ms/vs/17/release/vc_redist.x64.exe" "!VC_EXE!"
     if exist "!VC_EXE!" (

@@ -16,7 +16,7 @@ echo [1/3] Checking Microsoft Visual C++ Redistributable (x64)...
 set "VCREDIST_OK=0"
 reg query "HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" /v Installed 2>nul | find "0x1" >nul
 if not errorlevel 1 (
-    if exist "%SystemRoot%\System32\vcruntime140.dll" set "VCREDIST_OK=1"
+    if exist "%SystemRoot%\System32\vcruntime140.dll" if exist "%SystemRoot%\System32\vcruntime140_1.dll" if exist "%SystemRoot%\System32\msvcp140_1.dll" set "VCREDIST_OK=1"
 )
 
 if "!VCREDIST_OK!"=="1" (

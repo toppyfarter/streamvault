@@ -654,6 +654,8 @@ def download_media(
     on_log: LogCallback,
     cancel_event: threading.Event,
     selected_indices: list[int] | None = None,
+    ai_api_key: str = "",
+    prematched_urls: dict[int, str] | None = None,
 ) -> list[Path]:
     """Download a YouTube or Spotify URL according to AppConfig."""
     t_start = time.monotonic()
@@ -668,7 +670,16 @@ def download_media(
 
     if is_spotify_url(url):
         results = _download_spotify(
-            url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event, selected_indices
+            url,
+            out_dir,
+            cfg,
+            ffmpeg_dir,
+            on_progress,
+            on_log,
+            cancel_event,
+            selected_indices,
+            ai_api_key=ai_api_key,
+            prematched_urls=prematched_urls,
         )
     else:
         results = _download_youtube(
@@ -1012,21 +1023,24 @@ def _download_spotify(
     on_log: LogCallback,
     cancel_event: threading.Event,
     selected_indices: list[int] | None = None,
+    ai_api_key: str = "",
+    prematched_urls: dict[int, str] | None = None,
 ) -> list[Path]:
     on_progress(2.0, "Resolving Spotify metadata...", "", "")
     col = resolve_spotify_url(url)
 
+    numbered_tracks = list(enumerate(col.tracks, start=1))
     if selected_indices is not None:
         selected_set = set(selected_indices)
-        tracks = [t for idx, t in enumerate(col.tracks, start=1) if idx in selected_set]
-        if not tracks:
+        numbered_tracks = [(idx, t) for idx, t in numbered_tracks if idx in selected_set]
+        if not numbered_tracks:
             raise ValueError("Please select at least one track from the playlist.")
-    else:
-        tracks = list(col.tracks)
 
-    total_tracks = len(tracks)
-    mode_desc = "strict" if cfg.strict_spotify_match else "loose"
-    on_log("INFO", "SPOTIFY", f"Resolved {total_tracks}/{len(col.tracks)} track(s) ({mode_desc} match): {col.title}")
+    total_tracks = len(numbered_tracks)
+    style = getattr(cfg, "search_style", "strict" if cfg.strict_spotify_match else "simple")
+    if style not in ("simple", "strict", "ai-assisted"):
+        style = "strict" if cfg.strict_spotify_match else "simple"
+    on_log("INFO", "SPOTIFY", f"Resolved {total_tracks}/{len(col.tracks)} track(s) ({style} mode): {col.title}")
 
     target_dir = (
         out_dir / _sanitize_filename(col.title)
@@ -1040,11 +1054,11 @@ def _download_spotify(
     saved_files: list[Path] = []
     skipped = 0
 
-    for idx, track in enumerate(tracks, start=1):
+    for pos, (orig_idx, track) in enumerate(numbered_tracks, start=1):
         if cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user.")
 
-        base_pct = ((idx - 1) / total_tracks) * 100.0
+        base_pct = ((pos - 1) / total_tracks) * 100.0
         span = 100.0 / total_tracks
         safe_name = _sanitize_filename(track.display_name)
 
@@ -1058,15 +1072,62 @@ def _download_spotify(
                 pct = base_pct + frac * span * 0.9
                 on_progress(
                     pct,
-                    f"[{idx}/{total_tracks}] {track.display_name}",
+                    f"[{pos}/{total_tracks}] {track.display_name}",
                     _format_bytes_speed(d.get("speed")),
                     _format_eta(d.get("eta")),
                 )
 
-        if cfg.strict_spotify_match:
+        used_default_search = False
+        pre_url = (prematched_urls or {}).get(orig_idx)
+        if pre_url:
+            target_url = pre_url
+            on_log("INFO", "SPOTIFY", f"Using verified match for '{track.display_name}' -> {pre_url}")
+        elif style == "ai-assisted" and (ai_api_key or "").strip():
             on_progress(
                 base_pct,
-                f"[{idx}/{total_tracks}] Verifying match: {track.display_name}",
+                f"[{pos}/{total_tracks}] AI comparing platforms: {track.display_name}",
+                "",
+                "",
+            )
+            try:
+                from core.ai_matcher import compare_platforms_with_ai, fetch_youtube_candidates
+
+                cands = fetch_youtube_candidates(track.search_query, limit=6)
+                if cands:
+                    res = compare_platforms_with_ai(
+                        provider=cfg.ai_provider,
+                        api_key=ai_api_key,
+                        source_track={
+                            "title": track.title,
+                            "artist": track.artist,
+                            "album": track.album,
+                            "duration_sec": int(track.duration_ms / 1000) if track.duration_ms else 0,
+                        },
+                        candidates=cands,
+                        source_platform="Spotify",
+                    )
+                    if 0 <= res.recommended_index < len(cands):
+                        target_url = cands[res.recommended_index]["url"]
+                        on_log(
+                            "INFO",
+                            "AI-MATCH",
+                            f"[{cfg.ai_provider}] {res.verdict} ({res.confidence}%): {res.summary}",
+                        )
+                    else:
+                        target_url = None
+                else:
+                    target_url = None
+            except Exception as exc:
+                on_log("WARN", "AI-MATCH", f"AI comparison failed ({exc}); falling back to strict match.")
+                target_url = _find_strict_spotify_url(track, cancel_event, on_log)
+            if not target_url:
+                skipped += 1
+                on_log("WARN", "SPOTIFY", f"Skipped (no verified match): {track.display_name}")
+                continue
+        elif style in ("strict", "ai-assisted"):
+            on_progress(
+                base_pct,
+                f"[{pos}/{total_tracks}] Verifying match: {track.display_name}",
                 "",
                 "",
             )
@@ -1077,6 +1138,7 @@ def _download_spotify(
                 continue
         else:
             target_url = track.search_query
+            used_default_search = True
 
         postprocessors: list[dict] = [
             {
@@ -1104,13 +1166,13 @@ def _download_spotify(
         }
         if cfg.embed_metadata and cfg.audio_format == "mp3":
             ydl_opts["postprocessor_args"] = {"ffmpegmetadata": ["-id3v2_version", "3"]}
-        if not cfg.strict_spotify_match:
+        if used_default_search:
             ydl_opts["default_search"] = "ytsearch1"
         if ffmpeg_dir:
             ydl_opts["ffmpeg_location"] = ffmpeg_dir
 
-        on_progress(base_pct, f"[{idx}/{total_tracks}] Downloading: {track.display_name}", "", "")
-        on_log("INFO", "SPOTIFY", f"Downloading [{idx}/{total_tracks}]: {track.display_name}")
+        on_progress(base_pct, f"[{pos}/{total_tracks}] Downloading: {track.display_name}", "", "")
+        on_log("INFO", "SPOTIFY", f"Downloading [{pos}/{total_tracks}]: {track.display_name}")
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([target_url])

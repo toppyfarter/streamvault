@@ -64,11 +64,9 @@ _TITLE_CACHE_LOCK = threading.Lock()
 _TITLE_RESOLVE_CACHE: dict[str, tuple[str, str] | None] = {}
 
 _PLAYLIST_CACHE_LOCK = threading.Lock()
-# playlist_url -> (timestamp, title_norm, track_urls_set, list[(core_title, norm_artist)])
 _PLAYLIST_CACHE: dict[str, tuple[float, str, set[str], list[tuple[str, str]]]] = {}
 
 _RECHECK_CACHE_LOCK = threading.Lock()
-# (song_key, candidates_fingerprint) -> (timestamp, matched_playlist_url | None)
 _SONG_PLAYLIST_RECHECK_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
 
 _DIAG_LOCK = threading.Lock()
@@ -140,8 +138,8 @@ def extract_youtube_list_id(url: str) -> str | None:
 @dataclass
 class DetectedLink:
     url: str
-    source: str  # "spotify" or "youtube"
-    origin: str  # "Browser" or "Spotify App"
+    source: str
+    origin: str 
     dedupe_key: str
 
 
@@ -960,7 +958,6 @@ def _collect_spotify_candidate_playlists() -> tuple[list[str], list[str]]:
         elif "/album/" in url:
             albums.append(url)
 
-    # 1. Check Session Storage & Local Storage WAL logs (updated live while navigating Spotify Desktop)
     storage_files: list[tuple[float, Path]] = []
     for bdir in browser_dirs:
         for sub in ("Session Storage", "Local Storage/leveldb"):
@@ -991,7 +988,6 @@ def _collect_spotify_candidate_playlists() -> tuple[list[str], list[str]]:
         except OSError:
             continue
 
-    # 2. Check prefs for active/last-played context lines
     for udir in user_dirs:
         for prefs_file in udir.glob("*/prefs"):
             try:
@@ -1032,7 +1028,6 @@ def _collect_spotify_candidate_playlists() -> tuple[list[str], list[str]]:
             if tmp_copy is not None:
                 tmp_copy.unlink(missing_ok=True)
 
-    # 4. Check guistate views/URIs (newest / tail entries first)
     for udir in user_dirs:
         for guistate in udir.glob("*/guistate"):
             try:
@@ -1172,9 +1167,8 @@ def _recheck_song_in_spotify_playlists(
 
         score = 0
         if "/playlist/" in pl_url:
-            score += 20  # Strictly prefer playlists over albums
-
-        # 1. Exact/strong match against active Spotify UI heading ('friendlesscore')
+            score += 20
+            
         if pl_title_norm and norm_hints:
             if any(h == pl_title_norm for h in norm_hints):
                 score += 120
@@ -1185,12 +1179,10 @@ def _recheck_song_in_spotify_playlists(
             ):
                 score += 80
 
-        # 2. Match exact track URL inside this playlist
         song_in_pl = False
         if track_url and track_url in track_urls:
             song_in_pl = True
 
-        # 3. Match playing 'Artist - Song' inside this playlist
         if not song_in_pl and song_core and artist_norm:
             art_tokens = [w for w in artist_norm.split() if len(w) > 1]
             for tr_core, tr_art in pairs:
@@ -1204,14 +1196,12 @@ def _recheck_song_in_spotify_playlists(
         if song_in_pl:
             score += 55
 
-        # Recency bonus for earlier candidates when scores tie
         recency_bonus = max(0, 15 - idx)
         total = score + recency_bonus if score >= 55 else 0
 
         if total > best_score:
             best_score = total
             best_url = pl_url
-            # If both UI heading AND playing song matched a playlist, stop early
             if score >= 175:
                 break
 
@@ -1330,7 +1320,6 @@ def detect_from_browser_and_apps() -> DetectedLink | None:
                     dedupe_key=f"spotify_app:{extracted[0]}",
                 )
         elif sp_raw.startswith("CTX:"):
-            # CTX:<viewKind>||HINTS:<h1|h2>||ALB:<album>||TRK:<track>
             for part in sp_raw.split("||"):
                 if part.startswith("CTX:"):
                     view_kind = part[4:].strip().lower()
@@ -1357,7 +1346,6 @@ def detect_from_browser_and_apps() -> DetectedLink | None:
                         if ext_trk and "/track/" in ext_trk[0]:
                             track_url = ext_trk[0]
 
-        # Recheck whether the playing song or active Spotify view belongs to a playlist
         rechecked_pl = _recheck_song_in_spotify_playlists(
             sp_title, track_url, ui_hints, view_kind=view_kind
         )
@@ -1378,7 +1366,6 @@ def detect_from_browser_and_apps() -> DetectedLink | None:
                 dedupe_key=f"spotify_app:{gui_url}",
             )
 
-        # Only return an album URL if the user is actually viewing an Album, not a Playlist
         if album_url and view_kind != "playlist":
             return DetectedLink(
                 url=album_url,

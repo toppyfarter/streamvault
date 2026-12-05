@@ -83,6 +83,7 @@ from PySide6.QtGui import QDesktopServices, QFont, QPainter, QPainterPath, QPixm
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QDialog,
     QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -90,19 +91,17 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from core.ai_matcher import (
-    AI_PROVIDERS,
-    AIComparisonResult,
-    compare_platforms_with_ai,
-    fetch_youtube_candidates,
+from core.auto_detector import (
+    DetectedLink,
+    consume_last_detector_error,
+    detect_from_browser_and_apps,
+    shutdown_auto_detector,
 )
 from core.config import (
     APP_NAME,
@@ -134,6 +133,7 @@ from core.updater import (
     fetch_latest_release,
     is_newer_version,
 )
+from ui.auto_detect_dialog import AutoDetectDialog
 from ui.fluent import (
     PALETTES,
     CardDivider,
@@ -590,8 +590,8 @@ class UpdateWindow(FluentWindow):
 
 
 class InspectWorker(QObject):
-    finished = Signal(str, object, object)
-    failed = Signal(str, str)
+    finished = Signal(str, object, object)  # (url, MediaPreview | None, thumbnail_bytes | None)
+    failed = Signal(str, str)  # (url, error)
 
     def __init__(self, url: str) -> None:
         super().__init__()
@@ -616,7 +616,7 @@ class InspectWorker(QObject):
 class GeoLocaleWorker(QObject):
     """Silently resolves the user's IP country into a StreamVault language code."""
 
-    detected = Signal(str, str, str)
+    detected = Signal(str, str, str)  # (lang_code, country_code, country_name)
 
     def run(self) -> None:
         try:
@@ -626,50 +626,56 @@ class GeoLocaleWorker(QObject):
             self.detected.emit("en", "", "")
 
 
-class CompareWorker(QObject):
-    """Fetches YouTube candidates and compares source vs YouTube tracks via selected AI provider."""
+class AutoDetectWorker(QObject):
+    """Scans active browser tabs and the Spotify desktop app for Spotify or YouTube links."""
 
-    finished = Signal(int, object, object, object)
-    failed = Signal(str)
-
-    def __init__(
-        self,
-        track_idx: int,
-        source_platform: str,
-        source_track: dict,
-        search_query: str,
-        provider: str,
-        api_key: str,
-    ) -> None:
-        super().__init__()
-        self.track_idx = track_idx
-        self.source_platform = source_platform
-        self.source_track = source_track
-        self.search_query = search_query
-        self.provider = provider
-        self.api_key = api_key
+    found = Signal(object)  # DetectedLink | None
+    diag = Signal(str)
 
     def run(self) -> None:
         try:
-            src = dict(self.source_track)
-            candidates = fetch_youtube_candidates(self.search_query, limit=6)
-            if not candidates:
-                raise ValueError("No YouTube candidates found for comparison.")
-            result = compare_platforms_with_ai(
-                provider=self.provider,
-                api_key=self.api_key,
-                source_track=src,
-                candidates=candidates,
-                source_platform=self.source_platform,
-            )
-            self.finished.emit(self.track_idx, src, candidates, result)
+            detected = detect_from_browser_and_apps()
+            err = consume_last_detector_error()
+            if err:
+                self.diag.emit(err)
+            self.found.emit(detected)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.diag.emit(f"Auto-detect scan error: {exc}")
+            self.found.emit(None)
+
+
+class AutoDetectInspectWorker(QObject):
+    """Fetches server metadata/playlist entries for an auto-detected link off the GUI thread."""
+
+    finished = Signal(str, object, object, str)  # (url, MediaPreview, thumb_bytes, origin)
+    failed = Signal(str, str, str)  # (url, dedupe_key, error)
+
+    def __init__(self, url: str, origin: str, dedupe_key: str) -> None:
+        super().__init__()
+        self.url = url
+        self.origin = origin
+        self.dedupe_key = dedupe_key
+
+    def run(self) -> None:
+        try:
+            preview = inspect_url(self.url)
+            effective_url = preview.canonical_url or self.url
+            thumb_bytes = None
+            if preview.thumbnail_url:
+                try:
+                    r = requests.get(preview.thumbnail_url, timeout=8)
+                    if r.ok:
+                        thumb_bytes = r.content
+                except Exception:
+                    pass
+            self.finished.emit(effective_url, preview, thumb_bytes, self.origin)
+        except Exception as exc:
+            self.failed.emit(self.url, self.dedupe_key, str(exc))
 
 
 class DownloadWorker(QObject):
     progress = Signal(float, str, str, str)
-    log = Signal(str, str, str) 
+    log = Signal(str, str, str)  # (level, stage, message)
     finished = Signal(list)
     cancelled = Signal()
     failed = Signal(str)
@@ -680,16 +686,12 @@ class DownloadWorker(QObject):
         cfg: AppConfig,
         cancel_event: threading.Event,
         selected_indices: list[int] | None = None,
-        ai_api_key: str = "",
-        prematched_urls: dict[int, str] | None = None,
     ) -> None:
         super().__init__()
         self.url = url
         self.cfg = cfg
         self.cancel_event = cancel_event
         self.selected_indices = selected_indices
-        self.ai_api_key = ai_api_key
-        self.prematched_urls = prematched_urls
 
     def run(self) -> None:
         try:
@@ -700,8 +702,6 @@ class DownloadWorker(QObject):
                 on_log=lambda lvl, stg, msg: self.log.emit(lvl, stg, msg),
                 cancel_event=self.cancel_event,
                 selected_indices=self.selected_indices,
-                ai_api_key=self.ai_api_key,
-                prematched_urls=self.prematched_urls,
             )
             self.finished.emit([str(f) for f in files])
         except DownloadCancelled:
@@ -722,7 +722,8 @@ class StreamVaultApp(FluentWindow):
         self._inspect_thread: QThread | None = None
         self._dl_thread: QThread | None = None
         self._geo_thread: QThread | None = None
-        self._cmp_thread: QThread | None = None
+        self._detect_thread: QThread | None = None
+        self._detect_inspect_thread: QThread | None = None
         self._cancel_event = threading.Event()
         self._history_entries: list[tuple[QWidget, FluentButton, FluentButton]] = []
         self._active_item_anims: list[QParallelAnimationGroup] = []
@@ -731,20 +732,30 @@ class StreamVaultApp(FluentWindow):
         self._last_preview_url: str = ""
         self._last_preview: MediaPreview | None = None
         self._playlist_checks: list[tuple[int, FluentCheckBox]] = []
-        self._prematched_urls: dict[int, str] = {}
-        self._last_cmp_candidates: list[dict] = []
-        self._last_cmp_track_idx: int = 1
+        self._seen_detected_keys: set[str] = set()
+        self._detect_in_flight: bool = False
+        self._auto_detect_dialog_open: bool = False
+        self._active_detect_dialog: AutoDetectDialog | None = None
+        # Structured log records: (timestamp_str, level, stage, message)
         self._log_records: list[tuple[str, str, str, str]] = []
 
+        # Auto-detect URL timer
         self._auto_inspect_timer = QTimer(self)
         self._auto_inspect_timer.setSingleShot(True)
         self._auto_inspect_timer.setInterval(550)
         self._auto_inspect_timer.timeout.connect(self._on_auto_inspect_timeout)
 
+        # Background Browser / Spotify App auto-detector timer
+        self._auto_detect_timer = QTimer(self)
+        self._auto_detect_timer.setInterval(2600)
+        self._auto_detect_timer.timeout.connect(self._poll_auto_detect)
+
         self._build_ui()
         self._sync_from_config()
         self._retranslate_ui()
         self._start_geo_locale()
+        if self.cfg.auto_detect_enabled:
+            self._auto_detect_timer.start()
         self._append_log("INFO", "SYSTEM", f"{APP_NAME} v{APP_VERSION} initialized and ready.")
 
     def _active_lang(self) -> str:
@@ -903,7 +914,28 @@ class StreamVaultApp(FluentWindow):
         url_row.addWidget(self.btn_fetch)
         url_lay.addLayout(url_row)
 
-        # Searching Style dropdown ("Simple", "Strict", "AI-assisted") — ignored for YouTube URLs
+        # Default vs Advanced Settings toggle directly under link input
+        tier_row = QHBoxLayout()
+        tier_row.setContentsMargins(0, 2, 0, 0)
+        tier_row.setSpacing(12)
+        self.lbl_settings_tier = QLabel("Settings")
+        self.lbl_settings_tier.setObjectName("MutedLabel")
+        self.settings_tier_control = FluentSegmentedControl()
+        self.settings_tier_control.setMinimumWidth(220)
+        self.settings_tier_control.addItem("Default", "default")
+        self.settings_tier_control.addItem("Advanced", "advanced")
+        self.settings_tier_control.currentIndexChanged.connect(self._on_settings_tier_changed)
+        self.default_preset_hint = QLabel(
+            "Balanced preset · 1080p MP4 / 320 kbps MP3 · CRF 23 · Thumbnail & Metadata"
+        )
+        self.default_preset_hint.setObjectName("MutedLabel")
+        self.default_preset_hint.setWordWrap(True)
+        tier_row.addWidget(self.lbl_settings_tier)
+        tier_row.addWidget(self.settings_tier_control)
+        tier_row.addWidget(self.default_preset_hint, 1)
+        url_lay.addLayout(tier_row)
+
+        # Searching Style dropdown ("Simple", "Strict") — only visible in Advanced mode for Spotify URLs
         self.search_style_row_widget = QWidget()
         style_row = QHBoxLayout(self.search_style_row_widget)
         style_row.setContentsMargins(0, 0, 0, 0)
@@ -915,57 +947,10 @@ class StreamVaultApp(FluentWindow):
         self.dl_search_style_combo.setMinimumWidth(190)
         self.dl_search_style_combo.addItem("Simple", "simple")
         self.dl_search_style_combo.addItem("Strict", "strict")
-        self.dl_search_style_combo.addItem("AI-assisted", "ai-assisted")
         self.dl_search_style_combo.currentIndexChanged.connect(self._on_dl_search_style_changed)
         style_row.addWidget(self.dl_search_style_combo)
         style_row.addStretch(1)
         url_lay.addWidget(self.search_style_row_widget)
-
-        # Conditional AI-assisted bars (ONLY visible when "AI-assisted" is selected)
-        self.ai_bars_widget = QWidget()
-        self.ai_bars_widget.setVisible(False)
-        ai_bars_lay = QVBoxLayout(self.ai_bars_widget)
-        ai_bars_lay.setContentsMargins(0, 4, 0, 2)
-        ai_bars_lay.setSpacing(8)
-        ai_bars_lay.addWidget(CardDivider())
-
-        ai_prov_row = QHBoxLayout()
-        ai_prov_row.setSpacing(10)
-        self.lbl_ai_provider = QLabel()
-        self.lbl_ai_provider.setObjectName("MutedLabel")
-        self.lbl_ai_provider.setMinimumWidth(90)
-        ai_prov_row.addWidget(self.lbl_ai_provider)
-        self.ai_provider_combo = FluentComboBox()
-        self.ai_provider_combo.setMinimumWidth(220)
-        for pid, plabel, _model in AI_PROVIDERS:
-            self.ai_provider_combo.addItem(plabel, pid)
-        self.ai_provider_combo.currentIndexChanged.connect(self._on_ai_provider_changed)
-        ai_prov_row.addWidget(self.ai_provider_combo, 1)
-        ai_bars_lay.addLayout(ai_prov_row)
-
-        ai_key_row = QHBoxLayout()
-        ai_key_row.setSpacing(8)
-        self.lbl_ai_api_key = QLabel()
-        self.lbl_ai_api_key.setObjectName("MutedLabel")
-        self.lbl_ai_api_key.setMinimumWidth(90)
-        ai_key_row.addWidget(self.lbl_ai_api_key)
-        self.ai_key_input = QLineEdit()
-        self.ai_key_input.setEchoMode(QLineEdit.Password)
-        self.ai_key_input.setClearButtonEnabled(True)
-        self.btn_toggle_key = FluentButton("", variant="subtle")
-        self.btn_toggle_key.setFixedHeight(32)
-        self.btn_toggle_key.clicked.connect(self._toggle_api_key_visibility)
-        self.btn_compare_ai = FluentButton("", variant="accent", icon_name="search")
-        self.btn_compare_ai.setFixedHeight(32)
-        self.btn_compare_ai.clicked.connect(self._run_ai_comparison)
-        self.compare_spinner = FluentSpinner(16)
-        self.compare_spinner.setVisible(False)
-        ai_key_row.addWidget(self.ai_key_input, 1)
-        ai_key_row.addWidget(self.btn_toggle_key)
-        ai_key_row.addWidget(self.compare_spinner)
-        ai_key_row.addWidget(self.btn_compare_ai)
-        ai_bars_lay.addLayout(ai_key_row)
-        url_lay.addWidget(self.ai_bars_widget)
 
         self.preview_section = CollapsibleSection(expanded=False, duration_ms=240)
         prev_container = self.preview_section.contentWidget()
@@ -1052,84 +1037,14 @@ class StreamVaultApp(FluentWindow):
 
         prev_outer.addWidget(self.playlist_panel)
 
-        # Cross-Platform AI Comparison Panel (before downloading)
-        self.comparison_panel = QWidget()
-        self.comparison_panel.setVisible(False)
-        cmp_lay = QVBoxLayout(self.comparison_panel)
-        cmp_lay.setContentsMargins(0, 6, 0, 0)
-        cmp_lay.setSpacing(8)
-        cmp_lay.addWidget(CardDivider())
-
-        cmp_hdr = QHBoxLayout()
-        cmp_hdr.setSpacing(8)
-        self.cmp_header_lbl = QLabel()
-        self.cmp_header_lbl.setObjectName("SectionTitle")
-        self.cmp_verdict_badge = QLabel("")
-        self.cmp_verdict_badge.setObjectName("PillBadge")
-        cmp_hdr.addWidget(self.cmp_header_lbl)
-        cmp_hdr.addStretch(1)
-        cmp_hdr.addWidget(self.cmp_verdict_badge)
-        cmp_lay.addLayout(cmp_hdr)
-
-        cmp_grid = QGridLayout()
-        cmp_grid.setHorizontalSpacing(12)
-        cmp_grid.setVerticalSpacing(6)
-        self.cmp_src_card = FluentCard(alt=True)
-        src_c_lay = QVBoxLayout(self.cmp_src_card)
-        src_c_lay.setContentsMargins(12, 10, 12, 10)
-        src_c_lay.setSpacing(3)
-        self.cmp_src_col_lbl = QLabel()
-        self.cmp_src_col_lbl.setObjectName("MutedLabel")
-        self.cmp_src_title_lbl = QLabel("-")
-        self.cmp_src_title_lbl.setObjectName("SectionTitle")
-        self.cmp_src_title_lbl.setWordWrap(True)
-        self.cmp_src_meta_lbl = QLabel("")
-        self.cmp_src_meta_lbl.setObjectName("MutedLabel")
-        self.cmp_src_meta_lbl.setWordWrap(True)
-        src_c_lay.addWidget(self.cmp_src_col_lbl)
-        src_c_lay.addWidget(self.cmp_src_title_lbl)
-        src_c_lay.addWidget(self.cmp_src_meta_lbl)
-
-        self.cmp_yt_card = FluentCard(alt=True)
-        yt_c_lay = QVBoxLayout(self.cmp_yt_card)
-        yt_c_lay.setContentsMargins(12, 10, 12, 10)
-        yt_c_lay.setSpacing(3)
-        self.cmp_yt_col_lbl = QLabel()
-        self.cmp_yt_col_lbl.setObjectName("MutedLabel")
-        self.cmp_yt_title_lbl = QLabel("-")
-        self.cmp_yt_title_lbl.setObjectName("SectionTitle")
-        self.cmp_yt_title_lbl.setWordWrap(True)
-        self.cmp_yt_meta_lbl = QLabel("")
-        self.cmp_yt_meta_lbl.setObjectName("MutedLabel")
-        self.cmp_yt_meta_lbl.setWordWrap(True)
-        yt_c_lay.addWidget(self.cmp_yt_col_lbl)
-        yt_c_lay.addWidget(self.cmp_yt_title_lbl)
-        yt_c_lay.addWidget(self.cmp_yt_meta_lbl)
-
-        cmp_grid.addWidget(self.cmp_src_card, 0, 0)
-        cmp_grid.addWidget(self.cmp_yt_card, 0, 1)
-        cmp_grid.setColumnStretch(0, 1)
-        cmp_grid.setColumnStretch(1, 1)
-        cmp_lay.addLayout(cmp_grid)
-
-        self.cmp_summary_lbl = QLabel("")
-        self.cmp_summary_lbl.setObjectName("MutedLabel")
-        self.cmp_summary_lbl.setWordWrap(True)
-        cmp_lay.addWidget(self.cmp_summary_lbl)
-
-        self.cmp_cand_lbl = QLabel()
-        self.cmp_cand_lbl.setObjectName("MutedLabel")
-        cmp_lay.addWidget(self.cmp_cand_lbl)
-
-        self.cmp_candidates_list = QListWidget()
-        self.cmp_candidates_list.setFixedHeight(130)
-        self.cmp_candidates_list.itemClicked.connect(self._on_cmp_candidate_clicked)
-        cmp_lay.addWidget(self.cmp_candidates_list)
-        self._refresh_comparison_style()
-        prev_outer.addWidget(self.comparison_panel)
-
         url_lay.addWidget(self.preview_section)
         layout.addWidget(url_card)
+
+        # Container for Advanced Download Settings (hidden in "Default" mode)
+        self.advanced_settings_container = QWidget()
+        adv_container_lay = QVBoxLayout(self.advanced_settings_container)
+        adv_container_lay.setContentsMargins(0, 0, 0, 0)
+        adv_container_lay.setSpacing(14)
 
         # 2. Format & Quality Card
         fmt_card = FluentCard()
@@ -1180,7 +1095,7 @@ class StreamVaultApp(FluentWindow):
         fmt_grid.setColumnStretch(2, 3)
         fmt_lay.addLayout(fmt_grid)
 
-        layout.addWidget(fmt_card)
+        adv_container_lay.addWidget(fmt_card)
 
         # 3. Advanced Options Card
         adv_card = FluentCard()
@@ -1262,7 +1177,8 @@ class StreamVaultApp(FluentWindow):
         toggles_grid.setColumnStretch(1, 1)
         adv_lay.addLayout(toggles_grid)
 
-        layout.addWidget(adv_card)
+        adv_container_lay.addWidget(adv_card)
+        layout.addWidget(self.advanced_settings_container)
 
         # 4. Action, Progress & Advanced Activity Log Card
         prog_card = FluentCard()
@@ -1529,10 +1445,31 @@ class StreamVaultApp(FluentWindow):
         self.set_search_style_combo.setMinimumWidth(190)
         self.set_search_style_combo.addItem("Simple", "simple")
         self.set_search_style_combo.addItem("Strict", "strict")
-        self.set_search_style_combo.addItem("AI-assisted", "ai-assisted")
         self.set_search_style_combo.currentIndexChanged.connect(self._on_set_search_style_changed)
         strict_row.addWidget(self.set_search_style_combo)
         pref_lay.addLayout(strict_row)
+
+        pref_lay.addWidget(CardDivider())
+
+        auto_det_row = QHBoxLayout()
+        auto_det_row.setSpacing(14)
+        auto_det_row.addWidget(FluentIconLabel("link", size=20, accent=True))
+        ad_text = QVBoxLayout()
+        ad_text.setSpacing(2)
+        self.set_autodetect_title = QLabel("Auto-Detect Links (Browser & Spotify App)")
+        self.set_autodetect_title.setObjectName("SectionTitle")
+        self.set_autodetect_sub = QLabel(
+            "Automatically detect songs or playlists opened in your browser or Spotify app, fetch details from the server, and show a topmost popup."
+        )
+        self.set_autodetect_sub.setObjectName("MutedLabel")
+        self.set_autodetect_sub.setWordWrap(True)
+        ad_text.addWidget(self.set_autodetect_title)
+        ad_text.addWidget(self.set_autodetect_sub)
+        auto_det_row.addLayout(ad_text, 1)
+        self.tog_auto_detect = FluentToggle(checked=self.cfg.auto_detect_enabled)
+        self.tog_auto_detect.toggled.connect(self._on_auto_detect_toggled)
+        auto_det_row.addWidget(self.tog_auto_detect)
+        pref_lay.addLayout(auto_det_row)
 
         layout.addWidget(pref_card)
 
@@ -1631,6 +1568,10 @@ class StreamVaultApp(FluentWindow):
         self.btn_fetch.setText(
             self._t("btn_fetching" if not self.btn_fetch.isEnabled() else "btn_fetch")
         )
+        self.lbl_settings_tier.setText(self._t("lbl_settings_tier"))
+        self.settings_tier_control.setItemText(0, self._t("tier_default"))
+        self.settings_tier_control.setItemText(1, self._t("tier_advanced"))
+        self.default_preset_hint.setText(self._t("default_preset_hint"))
 
         self.pl_header_lbl.setText(self._t("pl_select_header"))
         self.btn_pl_all.setText(self._t("pl_select_all"))
@@ -1701,26 +1642,13 @@ class StreamVaultApp(FluentWindow):
         self.set_lang_sub.setText(self._t("set_lang_sub"))
         self.set_strict_title.setText(self._t("set_search_style_title"))
         self.set_strict_sub.setText(self._t("set_search_style_sub"))
+        self.set_autodetect_title.setText(self._t("set_autodetect_title"))
+        self.set_autodetect_sub.setText(self._t("set_autodetect_sub"))
         self.lbl_search_style.setText(self._t("lbl_search_style"))
         self.dl_search_style_combo.setItemText(0, self._t("style_simple"))
         self.dl_search_style_combo.setItemText(1, self._t("style_strict"))
-        self.dl_search_style_combo.setItemText(2, self._t("style_ai"))
         self.set_search_style_combo.setItemText(0, self._t("style_simple"))
         self.set_search_style_combo.setItemText(1, self._t("style_strict"))
-        self.set_search_style_combo.setItemText(2, self._t("style_ai"))
-        self.lbl_ai_provider.setText(self._t("lbl_ai_provider"))
-        self.lbl_ai_api_key.setText(self._t("lbl_ai_api_key"))
-        prov_label = self.ai_provider_combo.currentText() or "AI"
-        self.ai_key_input.setPlaceholderText(self._t("ai_key_placeholder", provider=prov_label))
-        is_hidden = self.ai_key_input.echoMode() == QLineEdit.Password
-        self.btn_toggle_key.setText(self._t("btn_show_key" if is_hidden else "btn_hide_key"))
-        self.btn_compare_ai.setText(
-            self._t("btn_comparing_ai" if not self.btn_compare_ai.isEnabled() else "btn_compare_ai")
-        )
-        self.cmp_header_lbl.setText(self._t("cmp_header"))
-        self.cmp_src_col_lbl.setText(self._t("cmp_spotify_col"))
-        self.cmp_yt_col_lbl.setText(self._t("cmp_youtube_col"))
-        self.cmp_cand_lbl.setText(self._t("cmp_select_candidate"))
         self.lang_picker.setLanguageState(self.cfg.language, self._detected_lang, self._active_lang())
         self.set_comp_header.setText(self._t("set_comp_header"))
         self.ff_title_lbl.setText(self._t("set_ff_title"))
@@ -1744,6 +1672,10 @@ class StreamVaultApp(FluentWindow):
 
     def _sync_from_config(self) -> None:
         self._loading = True
+        tier_idx = self.settings_tier_control.findData(self.cfg.download_settings_tier)
+        self.settings_tier_control.setCurrentIndex(max(0, tier_idx))
+        self.tog_auto_detect.setChecked(self.cfg.auto_detect_enabled)
+
         idx = self.mode_control.findData(self.cfg.mode)
         self.mode_control.setCurrentIndex(max(0, idx))
         self._populate_format_and_quality(animate=False)
@@ -1758,17 +1690,15 @@ class StreamVaultApp(FluentWindow):
         self.tog_meta.setChecked(self.cfg.embed_metadata)
         self.tog_log_verbose.setChecked(self.cfg.log_verbose)
 
-        style = self.cfg.search_style if self.cfg.search_style in ("simple", "strict", "ai-assisted") else "strict"
+        style = self.cfg.search_style if self.cfg.search_style in ("simple", "strict") else "strict"
         s_idx = self.dl_search_style_combo.findData(style)
         self.dl_search_style_combo.setCurrentIndex(max(0, s_idx))
         self.set_search_style_combo.setCurrentIndex(max(0, s_idx))
 
-        p_idx = self.ai_provider_combo.findData(self.cfg.ai_provider)
-        self.ai_provider_combo.setCurrentIndex(max(0, p_idx))
-
         self.lang_picker.setLanguageState(self.cfg.language, self._detected_lang, self._active_lang())
         self.lang_picker.refreshTheme()
         self._loading = False
+        self._sync_settings_tier_visibility()
         self._sync_search_style_visibility()
 
     def _populate_format_and_quality(self, animate: bool = True) -> None:
@@ -1846,6 +1776,30 @@ class StreamVaultApp(FluentWindow):
         self.cfg.save()
         self._retranslate_ui()
 
+    def _on_settings_tier_changed(self) -> None:
+        if getattr(self, "_loading", False):
+            return
+        tier = str(self.settings_tier_control.currentData() or "default")
+        self.cfg.download_settings_tier = "advanced" if tier == "advanced" else "default"
+        self.cfg.save()
+        self._sync_settings_tier_visibility()
+        self._sync_search_style_visibility()
+
+    def _sync_settings_tier_visibility(self) -> None:
+        is_adv = str(self.settings_tier_control.currentData() or "default") == "advanced"
+        self.advanced_settings_container.setVisible(is_adv)
+        self.default_preset_hint.setVisible(not is_adv)
+
+    def _on_auto_detect_toggled(self, checked: bool) -> None:
+        if getattr(self, "_loading", False):
+            return
+        self.cfg.auto_detect_enabled = bool(checked)
+        self.cfg.save()
+        if checked:
+            self._auto_detect_timer.start()
+        else:
+            self._auto_detect_timer.stop()
+
     def _on_dl_search_style_changed(self) -> None:
         if getattr(self, "_loading", False):
             return
@@ -1867,34 +1821,16 @@ class StreamVaultApp(FluentWindow):
         self._apply_search_style(style)
 
     def _sync_search_style_visibility(self) -> None:
+        is_adv = str(self.settings_tier_control.currentData() or "default") == "advanced"
         clean = self.url_input.text().strip() if hasattr(self, "url_input") else ""
         is_yt = (self._last_preview is not None and self._last_preview.source == "youtube") or (
             bool(clean) and not is_spotify_url(clean) and _is_youtube_url(clean)
         )
-        self.search_style_row_widget.setVisible(not is_yt)
-        style = str(self.dl_search_style_combo.currentData() or "strict")
-        self.ai_bars_widget.setVisible((not is_yt) and (style == "ai-assisted"))
-        if is_yt or style != "ai-assisted":
-            self.comparison_panel.setVisible(False)
+        self.search_style_row_widget.setVisible(is_adv and (not is_yt))
 
     def _apply_search_style(self, style: str) -> None:
         self._sync_search_style_visibility()
         self._save_ui_to_config()
-
-    def _on_ai_provider_changed(self) -> None:
-        if getattr(self, "_loading", False):
-            return
-        prov_label = self.ai_provider_combo.currentText() or "AI"
-        self.ai_key_input.setPlaceholderText(self._t("ai_key_placeholder", provider=prov_label))
-        self._save_ui_to_config()
-
-    def _toggle_api_key_visibility(self) -> None:
-        if self.ai_key_input.echoMode() == QLineEdit.Password:
-            self.ai_key_input.setEchoMode(QLineEdit.Normal)
-            self.btn_toggle_key.setText(self._t("btn_hide_key"))
-        else:
-            self.ai_key_input.setEchoMode(QLineEdit.Password)
-            self.btn_toggle_key.setText(self._t("btn_show_key"))
 
     def _on_compression_changed(self, val: int) -> None:
         self._update_compression_label(val)
@@ -1914,6 +1850,9 @@ class StreamVaultApp(FluentWindow):
     def _save_ui_to_config(self) -> None:
         if getattr(self, "_loading", False):
             return
+        tier = str(self.settings_tier_control.currentData() or "default")
+        self.cfg.download_settings_tier = "advanced" if tier == "advanced" else "default"
+        self.cfg.auto_detect_enabled = self.tog_auto_detect.isChecked()
         mode = str(self.mode_control.currentData() or "video")
         self.cfg.mode = mode
         if mode == "audio":
@@ -1928,7 +1867,6 @@ class StreamVaultApp(FluentWindow):
         self.cfg.embed_thumbnail = self.tog_thumb.isChecked()
         self.cfg.embed_metadata = self.tog_meta.isChecked()
         self.cfg.search_style = str(self.dl_search_style_combo.currentData() or "strict")
-        self.cfg.ai_provider = str(self.ai_provider_combo.currentData() or "gemini")
         self.cfg.log_verbose = self.tog_log_verbose.isChecked()
         self.cfg.save()
 
@@ -1938,8 +1876,6 @@ class StreamVaultApp(FluentWindow):
             self._auto_inspect_timer.stop()
             self._last_preview = None
             self._last_preview_url = ""
-            self._prematched_urls.clear()
-            self.comparison_panel.setVisible(False)
             self._sync_search_style_visibility()
             self._clear_playlist_panel()
             if self.preview_section.isExpanded():
@@ -1947,8 +1883,6 @@ class StreamVaultApp(FluentWindow):
             return
         if clean != self._last_preview_url:
             self._last_preview = None
-            self._prematched_urls.clear()
-            self.comparison_panel.setVisible(False)
             self._clear_playlist_panel()
 
         self._sync_search_style_visibility()
@@ -1986,40 +1920,12 @@ class StreamVaultApp(FluentWindow):
         path.mkdir(parents=True, exist_ok=True)
         _open_local_path(path)
 
-    def _refresh_comparison_style(self) -> None:
-        p = PALETTES.get(self.theme_mode, PALETTES["dark"])
-        self.cmp_candidates_list.setStyleSheet(
-            f"""
-            QListWidget {{
-                background-color: {p['input_bg']};
-                color: {p['text']};
-                border: 1px solid {p['border']};
-                border-radius: 6px;
-                padding: 4px;
-                outline: 0;
-            }}
-            QListWidget::item {{
-                padding: 6px 10px;
-                border-radius: 5px;
-            }}
-            QListWidget::item:hover {{
-                background-color: {p['nav_hover']};
-            }}
-            QListWidget::item:selected {{
-                background-color: {p['accent_subtle']};
-                color: {p['accent']};
-                font-weight: 600;
-            }}
-            """
-        )
-
     def _toggle_theme(self, dark: bool) -> None:
         theme = "dark" if dark else "light"
         self.cfg.theme = theme
         self.cfg.save()
         self.apply_theme(theme)
         self.lang_picker.refreshTheme()
-        self._refresh_comparison_style()
         self.info_bar._refresh_style()
         self._rerender_logs()
 
@@ -2164,140 +2070,139 @@ class StreamVaultApp(FluentWindow):
 
         self.preview_section.setExpanded(True)
         self._sync_search_style_visibility()
-        if preview.source == "spotify" and str(self.dl_search_style_combo.currentData() or "strict") == "ai-assisted":
-            if self.ai_key_input.text().strip():
-                self._run_ai_comparison()
-            else:
-                self.comparison_panel.setVisible(True)
-                self.cmp_verdict_badge.setText("AI-assisted")
-                self.cmp_summary_lbl.setText(self._t("cmp_need_key"))
 
-    def _run_ai_comparison(self) -> None:
-        if self._last_preview is None:
-            url = self.url_input.text().strip()
-            if not url:
-                self.info_bar.showMessage(self._t("msg_enter_url"), severity="warning")
-                return
-            self._fetch_info()
+    def _poll_auto_detect(self) -> None:
+        if (
+            not self.cfg.auto_detect_enabled
+            or self._detect_in_flight
+            or self._auto_detect_dialog_open
+        ):
             return
-
-        preview = self._last_preview
-        if preview.source != "spotify" or not preview.spotify_tracks:
-            self.comparison_panel.setVisible(False)
-            self.info_bar.showMessage(self._t("cmp_spotify_only"), severity="info")
-            return
-
-        api_key = self.ai_key_input.text().strip()
-        if not api_key:
-            self.info_bar.showMessage(self._t("cmp_need_key"), severity="warning")
-            return
-
-        provider = str(self.ai_provider_combo.currentData() or "gemini")
-        target_idx = 1
-        for idx, cb in self._playlist_checks:
-            if cb.isChecked():
-                target_idx = idx
-                break
-        track_idx = target_idx
-        sp_track = preview.spotify_tracks[min(target_idx - 1, len(preview.spotify_tracks) - 1)]
-        source_platform = "Spotify"
-        source_track = {
-            "title": sp_track.title,
-            "artist": sp_track.artist,
-            "album": sp_track.album,
-            "duration_sec": int(sp_track.duration_ms / 1000) if sp_track.duration_ms else 0,
-        }
-        search_query = sp_track.search_query
-
-        self.btn_compare_ai.setEnabled(False)
-        self.btn_compare_ai.setText(self._t("btn_comparing_ai"))
-        self.compare_spinner.start()
-        self._append_log("INFO", "AI-MATCH", self._t("cmp_comparing_msg", track=source_track["title"], provider=provider))
-
+        self._detect_in_flight = True
         thread = QThread()
-        worker = CompareWorker(
-            track_idx=track_idx,
-            source_platform=source_platform,
-            source_track=source_track,
-            search_query=search_query,
-            provider=provider,
-            api_key=api_key,
-        )
-        self._cmp_thread = _track_thread(thread, worker)
-        self._cmp_worker = worker
+        worker = AutoDetectWorker()
+        self._detect_thread = _track_thread(thread, worker)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self._on_cmp_finished)
-        worker.failed.connect(self._on_cmp_failed)
+        worker.diag.connect(self._on_auto_detect_diag, Qt.QueuedConnection)
+        worker.found.connect(self._on_auto_detect_found, Qt.QueuedConnection)
+        worker.found.connect(thread.quit)
+        thread.start()
+
+    def _on_auto_detect_diag(self, msg: str) -> None:
+        self._append_log("WARN", "DETECT", msg)
+
+    def _on_auto_detect_found(self, detected: DetectedLink | None) -> None:
+        self._detect_in_flight = False
+        if detected is None or not self.cfg.auto_detect_enabled:
+            return
+        self._handle_detected_link(detected)
+
+    def _handle_detected_link(self, detected: DetectedLink) -> None:
+        if not self.cfg.auto_detect_enabled or self._auto_detect_dialog_open:
+            return
+        if detected.dedupe_key in self._seen_detected_keys:
+            return
+        if detected.url == self._last_preview_url or detected.url == self.url_input.text().strip():
+            self._seen_detected_keys.add(detected.dedupe_key)
+            return
+
+        self._seen_detected_keys.add(detected.dedupe_key)
+        self._auto_detect_dialog_open = True
+        self._append_log(
+            "INFO",
+            "DETECT",
+            f"Auto-detected {detected.source.upper()} link ({detected.origin}): {detected.url}",
+        )
+
+        thread = QThread()
+        worker = AutoDetectInspectWorker(detected.url, detected.origin, detected.dedupe_key)
+        self._detect_inspect_thread = _track_thread(thread, worker)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_auto_detect_inspected, Qt.QueuedConnection)
+        worker.failed.connect(self._on_auto_detect_inspect_failed, Qt.QueuedConnection)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.start()
 
-    def _on_cmp_finished(
+    def _on_auto_detect_inspected(
         self,
-        track_idx: int,
-        src: dict,
-        candidates: list[dict],
-        result: AIComparisonResult,
+        url: str,
+        preview: MediaPreview,
+        thumb_bytes: bytes | None,
+        origin: str,
     ) -> None:
-        self.btn_compare_ai.setEnabled(True)
-        self.btn_compare_ai.setText(self._t("btn_compare_ai"))
-        self.compare_spinner.stop()
-        self._last_cmp_candidates = candidates
-        self._last_cmp_track_idx = track_idx
-
-        self.cmp_src_title_lbl.setText(str(src.get("title") or "-"))
-        src_dur = _format_duration(int(src.get("duration_sec") or 0)) or "—"
-        src_meta = " · ".join(p for p in [str(src.get("artist") or ""), str(src.get("album") or ""), src_dur] if p)
-        self.cmp_src_meta_lbl.setText(src_meta)
-
-        rec_idx = result.recommended_index if 0 <= result.recommended_index < len(candidates) else 0
-        chosen = candidates[rec_idx]
-        self._prematched_urls[track_idx] = chosen["url"]
-        self._update_cmp_youtube_card(chosen)
-
-        self.cmp_verdict_badge.setText(f"{result.verdict} · {self._t('cmp_confidence', pct=result.confidence)}")
-        self.cmp_summary_lbl.setText(
-            f"{result.summary}  ({result.title_match} · {result.artist_channel_match} · Δ {result.duration_delta})"
-        )
-
-        self.cmp_candidates_list.clear()
-        for c in candidates:
-            dur = _format_duration(int(c.get("duration_sec") or 0)) or "—"
-            prefix = "★ " if c["index"] == rec_idx else "   "
-            item = QListWidgetItem(f"{prefix}{c['title']}  —  {c['channel']}  ({dur})")
-            item.setData(Qt.UserRole, c["index"])
-            self.cmp_candidates_list.addItem(item)
-            if c["index"] == rec_idx:
-                self.cmp_candidates_list.setCurrentItem(item)
-
-        self.comparison_panel.setVisible(True)
-        self.preview_section.setExpanded(True)
-        self._append_log("SUCCESS", "AI-MATCH", f"[{result.provider}] {result.verdict} ({result.confidence}%): {chosen['title']}")
-
-    def _update_cmp_youtube_card(self, cand: dict) -> None:
-        self.cmp_yt_title_lbl.setText(str(cand.get("title") or "-"))
-        dur = _format_duration(int(cand.get("duration_sec") or 0)) or "—"
-        views = cand.get("views") or 0
-        views_txt = f"{views:,} views" if views else ""
-        meta = " · ".join(p for p in [str(cand.get("channel") or ""), dur, views_txt] if p)
-        self.cmp_yt_meta_lbl.setText(meta)
-
-    def _on_cmp_candidate_clicked(self, item: QListWidgetItem) -> None:
-        idx = item.data(Qt.UserRole)
-        if idx is None or not (0 <= int(idx) < len(self._last_cmp_candidates)):
+        if not self.cfg.auto_detect_enabled:
+            self._auto_detect_dialog_open = False
             return
-        cand = self._last_cmp_candidates[int(idx)]
-        self._prematched_urls[self._last_cmp_track_idx] = cand["url"]
-        self._update_cmp_youtube_card(cand)
-        self._append_log("INFO", "AI-MATCH", f"Selected candidate #{int(idx)+1}: {cand['title']}")
+        try:
+            dlg = AutoDetectDialog(
+                preview=preview,
+                url=url,
+                origin_label=origin,
+                settings_tier=self.cfg.download_settings_tier,
+                thumb_bytes=thumb_bytes,
+                theme_mode=self.theme_mode,
+                parent=None,
+            )
+            self._active_detect_dialog = dlg
+            dlg.accepted.connect(
+                lambda u=url, prev=preview, tb=thumb_bytes, d=dlg: self._confirm_auto_detect_download(
+                    u, prev, tb, d
+                )
+            )
+            dlg.rejected.connect(lambda u=url: self._cancel_auto_detect_download(u))
+            dlg.finished.connect(self._cleanup_auto_detect_dialog)
+            dlg.show()
+            dlg.raise_()
+        except Exception as exc:
+            self._auto_detect_dialog_open = False
+            self._active_detect_dialog = None
+            self._append_log("ERROR", "DETECT", f"Auto-detect popup failed: {exc}")
 
-    def _on_cmp_failed(self, err: str) -> None:
-        self.btn_compare_ai.setEnabled(True)
-        self.btn_compare_ai.setText(self._t("btn_compare_ai"))
-        self.compare_spinner.stop()
-        self.info_bar.showMessage(err, severity="warning")
-        self._append_log("ERROR", "AI-MATCH", f"Comparison failed: {err}")
+    def _confirm_auto_detect_download(
+        self,
+        url: str,
+        preview: MediaPreview,
+        thumb_bytes: bytes | None,
+        dlg: AutoDetectDialog,
+    ) -> None:
+        chosen_indices = dlg.selected_indices()
+        self._auto_inspect_timer.stop()
+        self._loading = True
+        self.url_input.setText(url)
+        self._loading = False
+        self._on_inspect_done(url, preview, thumb_bytes)
+        if preview.is_playlist and chosen_indices:
+            chosen_set = set(chosen_indices)
+            for idx, cb in self._playlist_checks:
+                cb.blockSignals(True)
+                cb.setChecked(idx in chosen_set)
+                cb.blockSignals(False)
+            self._update_playlist_count_badge()
+        if self.btn_download.isEnabled():
+            self._start_download()
+        else:
+            self.info_bar.showMessage(
+                "Selection applied. Wait for the current download to finish, then click Download.",
+                severity="warning",
+            )
+
+    def _cancel_auto_detect_download(self, url: str) -> None:
+        self._append_log("INFO", "DETECT", f"Auto-detected download cancelled: {url}")
+
+    def _cleanup_auto_detect_dialog(self) -> None:
+        dlg = self._active_detect_dialog
+        self._auto_detect_dialog_open = False
+        self._active_detect_dialog = None
+        if dlg is not None:
+            dlg.deleteLater()
+
+    def _on_auto_detect_inspect_failed(self, url: str, dedupe_key: str, err: str) -> None:
+        self._auto_detect_dialog_open = False
+        self._seen_detected_keys.discard(dedupe_key)
+        self._append_log("WARN", "DETECT", f"Auto-detect inspect skipped ({url}): {err}")
 
     def _on_inspect_failed(self, _url: str, err: str) -> None:
         self.btn_fetch.setEnabled(True)
@@ -2342,8 +2247,6 @@ class StreamVaultApp(FluentWindow):
             self.cfg,
             self._cancel_event,
             selected_indices=selected_indices,
-            ai_api_key=self.ai_key_input.text().strip(),
-            prematched_urls=dict(self._prematched_urls),
         )
         self._dl_thread = _track_thread(thread, worker)
         self._dl_worker = worker
@@ -2620,6 +2523,15 @@ class StreamVaultApp(FluentWindow):
 
     def closeEvent(self, event) -> None:
         self._cancel_event.set()
+        self._auto_detect_timer.stop()
+        self._auto_inspect_timer.stop()
+        shutdown_auto_detector()
+        if self._active_detect_dialog is not None:
+            try:
+                self._active_detect_dialog.close()
+            except RuntimeError:
+                pass
+            self._active_detect_dialog = None
         if self._repair_win is not None:
             try:
                 if self._repair_win.isVisible():

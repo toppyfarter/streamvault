@@ -27,7 +27,6 @@ from core.config import AppConfig, find_binary
 from core.spotify_resolver import SpotifyTrack, is_spotify_url, resolve_spotify_url
 
 ProgressCallback = Callable[[float, str, str, str], None]
-# (level, stage, message) where level in {"DEBUG", "INFO", "SUCCESS", "WARN", "ERROR"}
 LogCallback = Callable[[str, str, str], None]
 
 NOISE_KEYWORDS = (
@@ -61,7 +60,7 @@ class PlaylistEntry:
 
 @dataclass
 class MediaPreview:
-    source: str  # "spotify" or "youtube"
+    source: str 
     title: str
     subtitle: str
     thumbnail_url: str = ""
@@ -87,7 +86,6 @@ class _YdlLogger:
         text = str(msg or "").strip()
         if not text:
             return
-        # Skip raw percentage progress lines already handled by progress_hooks
         if text.startswith("[download]") and "%" in text and "ETA" in text:
             return
         if text.startswith("[debug]"):
@@ -434,7 +432,6 @@ def _ensure_windows_thumbnail_embedded(
                     data=jpg_bytes,
                 )
             )
-            # Windows 10 Explorer & Windows Media Player require ID3v2.3 for MP3 artwork
             tags.save(str(filepath), v2_version=3)
             on_log("SUCCESS", "TAGGER", f"Embedded ID3v2.3 JPEG cover ({width}x{height}) -> {filepath.name}")
 
@@ -541,10 +538,8 @@ def _transcode_video_if_needed(
     temp_out = filepath.with_name(f"{filepath.stem}.sv_tmp{target_ext}")
     duration_sec = _probe_duration_seconds(filepath)
 
-    # Preserve MP4 cover art before transcoding (FFmpeg transcode strips covr / attached_pic)
     preserved_cover = _extract_existing_mp4_cover(filepath) if filepath.suffix.lower() == ".mp4" else None
 
-    # Ensure even pixel dimensions & 8-bit 4:2:0 compatibility; explicitly map main video + audio (skip attached_pic)
     vf_even = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 
     if cfg.video_format == "webm":

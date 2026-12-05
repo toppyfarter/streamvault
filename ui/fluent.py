@@ -157,7 +157,6 @@ def draw_fluent_icon(
     r = s * 0.42
 
     if name == "download":
-        # Vertical shaft + chevron + bottom tray
         painter.drawLine(QPointF(cx, cy - r * 0.85), QPointF(cx, cy + r * 0.35))
         painter.drawLine(QPointF(cx - r * 0.42, cy - r * 0.05), QPointF(cx, cy + r * 0.38))
         painter.drawLine(QPointF(cx + r * 0.42, cy - r * 0.05), QPointF(cx, cy + r * 0.38))
@@ -171,10 +170,8 @@ def draw_fluent_icon(
     elif name == "history":
         arc_rect = QRectF(cx - r * 0.82, cy - r * 0.82, r * 1.64, r * 1.64)
         painter.drawArc(arc_rect, 45 * 16, 275 * 16)
-        # Arrowhead at top-left
         painter.drawLine(QPointF(cx - r * 0.82, cy - r * 0.3), QPointF(cx - r * 0.82, cy - r * 0.72))
         painter.drawLine(QPointF(cx - r * 0.42, cy - r * 0.72), QPointF(cx - r * 0.82, cy - r * 0.72))
-        # Clock hands
         painter.drawLine(QPointF(cx, cy - r * 0.42), QPointF(cx, cy + r * 0.05))
         painter.drawLine(QPointF(cx, cy + r * 0.05), QPointF(cx + r * 0.35, cy + r * 0.25))
 
@@ -347,10 +344,8 @@ def apply_win11_dwm(widget: QWidget, theme: ThemeMode = "dark") -> None:
         dwmapi = ctypes.windll.dwmapi
         use_dark = ctypes.c_int(1 if theme == "dark" else 0)
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(use_dark), ctypes.sizeof(use_dark))
-        # DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
         corner_pref = ctypes.c_int(2)
         dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
-        # DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_MAINWINDOW = 2 (Mica)
         backdrop = ctypes.c_int(2)
         dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
     except Exception:
@@ -657,13 +652,11 @@ class FluentComboBox(QComboBox):
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, 6.0, 6.0)
 
-        # Subtle WinUI 3 top specular highlight
         if enabled:
             spec = QColor(255, 255, 255, 22 if theme == "dark" else 160)
             painter.setPen(QPen(spec, 1.0))
             painter.drawLine(QPointF(7.0, 1.2), QPointF(self.width() - 7.0, 1.2))
 
-        # Accent underline when popup is open
         if enabled and self._open_t > 0.01:
             accent = QColor(p["accent"])
             accent.setAlpha(int(255 * self._open_t))
@@ -675,7 +668,6 @@ class FluentComboBox(QComboBox):
                 1.0,
             )
 
-        # Selected text with pulse opacity
         text_fg = QColor(fg)
         text_fg.setAlpha(int(fg.alpha() * self._content_alpha))
         painter.setPen(text_fg)
@@ -685,7 +677,6 @@ class FluentComboBox(QComboBox):
         elided = painter.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, avail_w)
         painter.drawText(QRectF(12.0, 0.0, float(avail_w), float(self.height())), Qt.AlignVCenter | Qt.AlignLeft, elided)
 
-        # Rotating chevron arrow on the right
         arrow_color = _lerp_color(QColor(p["text_sec"]), QColor(p["accent"]), self._open_t) if enabled else QColor(p["text_muted"])
         cx = self.width() - 18.0
         cy = self.height() / 2.0
@@ -758,7 +749,6 @@ class FluentCard(QFrame):
         painter.setBrush(fill)
         painter.drawRoundedRect(rect, 8.0, 8.0)
 
-        # Subtle WinUI 3 top inner specular highlight
         if theme == "dark":
             painter.setPen(QPen(QColor(255, 255, 255, 13), 1.0))
             painter.drawLine(QPointF(9.0, 1.5), QPointF(self.width() - 9.0, 1.5))
@@ -896,7 +886,7 @@ class FluentButton(QPushButton):
             bg = _lerp_color(bg, QColor(p["nav_active"]), self._press_t)
             fg = QColor(p["text"] if enabled else p["text_muted"])
             border = QColor(0, 0, 0, 0)
-        else:  # standard
+        else:
             if not enabled:
                 bg = QColor(p["card"])
                 fg = QColor(p["text_muted"])
@@ -911,13 +901,11 @@ class FluentButton(QPushButton):
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, 6.0, 6.0)
 
-        # WinUI 3 top elevation specular edge
         if enabled and self._variant in ("standard", "accent"):
             spec = QColor(255, 255, 255, 48 if self._variant == "accent" else (24 if theme == "dark" else 180))
             painter.setPen(QPen(spec, 1.0))
             painter.drawLine(QPointF(7.0, 1.2), QPointF(self.width() - 7.0, 1.2))
 
-        # Slight tactile press offset
         y_off = 0.8 * self._press_t
         font = QFont("Segoe UI Variable Text", 10)
         font.setWeight(QFont.DemiBold if self._variant in ("accent", "danger") else QFont.Medium)
@@ -1256,13 +1244,11 @@ class FluentSegmentedControl(QWidget):
             painter.setBrush(QColor(p["nav_hover"]))
             painter.drawRoundedRect(hr, 5.0, 5.0)
 
-        # Sliding active pill
         pill_rect = QRectF(self._pill_x, 3.0, max(10.0, self._pill_w), self.height() - 6.0)
         painter.setPen(QPen(QColor(p["border_strong"]), 1.0))
         painter.setBrush(QColor(p["seg_pill"]))
         painter.drawRoundedRect(pill_rect, 5.0, 5.0)
 
-        # Accent bottom micro-bar on active pill
         bar_w = min(22.0, pill_rect.width() * 0.35)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(p["accent"]))
@@ -1272,7 +1258,6 @@ class FluentSegmentedControl(QWidget):
             1.2,
         )
 
-        # Labels & Icons
         font = QFont("Segoe UI Variable Text", 10)
         for i, (label, _, icon_name) in enumerate(self._items):
             sr = self._segment_rect(i)
@@ -1372,22 +1357,18 @@ class FluentSlider(QSlider):
         ratio = (self.value() - self.minimum()) / span
         thumb_x = pad + ratio * track_w
 
-        # Groove
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(p["border_strong"]))
         painter.drawRoundedRect(QRectF(pad, cy - 2.0, track_w, 4.0), 2.0, 2.0)
 
-        # Active fill
         fill_color = QColor(p["accent"] if self.isEnabled() else p["text_muted"])
         painter.setBrush(fill_color)
         painter.drawRoundedRect(QRectF(pad, cy - 2.0, max(0.0, thumb_x - pad), 4.0), 2.0, 2.0)
 
-        # Outer thumb ring
         painter.setPen(QPen(QColor(p["border_strong"]), 1.0))
         painter.setBrush(QColor(p["seg_pill"]))
         painter.drawEllipse(QPointF(thumb_x, cy), 9.0, 9.0)
 
-        # Inner animated accent dot
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill_color)
         painter.drawEllipse(QPointF(thumb_x, cy), self._inner_r, self._inner_r)
@@ -1508,7 +1489,6 @@ class FluentProgressBar(QWidget):
         painter.setBrush(accent)
         painter.drawRoundedRect(fill_rect, h / 2.0, h / 2.0)
 
-        # Subtle moving shimmer highlight while active
         if 0.0 < frac < 1.0:
             painter.save()
             clip = QPainterPath()
@@ -1966,7 +1946,6 @@ class SlideFadeStackedWidget(QStackedWidget):
         effect.setOpacity(0.0)
         widget.setGraphicsEffect(effect)
 
-        # Slide up gently by 14px like WinUI 3 EntranceNavigationTransitionInfo
         widget.move(0, 14)
 
         op_anim = QPropertyAnimation(effect, b"opacity", self)
@@ -1996,7 +1975,6 @@ class SlideFadeStackedWidget(QStackedWidget):
         group.start()
 
 
-# Preserve backwards compatibility alias
 FadeStackedWidget = SlideFadeStackedWidget
 
 

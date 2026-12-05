@@ -127,7 +127,6 @@ def _http_get_json(url: str, timeout: float) -> dict:
 
 def detect_ip_language(supported_codes: set[str], timeout: float = 3.0) -> tuple[str, str, str]:
     """Silently localize the user's public IP and return (lang_code, country_code, country_name)."""
-    # Primary: ipwho.is (HTTPS, no key required)
     try:
         data = _http_get_json("https://ipwho.is/", timeout)
         if data.get("success") is not False and data.get("country_code"):

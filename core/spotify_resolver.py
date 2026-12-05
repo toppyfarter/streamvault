@@ -51,7 +51,7 @@ class SpotifyTrack:
 
 @dataclass
 class SpotifyCollection:
-    kind: str  # "track", "album", "playlist"
+    kind: str
     title: str
     subtitle: str
     cover_url: str
@@ -126,7 +126,6 @@ def _parse_embed_entity(kind: str, item_id: str) -> SpotifyCollection:
             tracks=tracks,
         )
 
-    # Album or Playlist
     subtitle = re.sub(r"\s+", " ", (entity.get("subtitle") or "").replace("\xa0", " ")).strip()
     for t in entity.get("trackList", []):
         t_title = re.sub(r"\s+", " ", (t.get("title") or "Unknown Track").replace("\xa0", " ")).strip()

@@ -53,7 +53,7 @@ def ensure_dependencies() -> None:
 
 def _download_file(url: str, dest: Path) -> None:
     try:
-        import requests  # Imported only after ensure_dependencies() completes
+        import requests
 
         with requests.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()

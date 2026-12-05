@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs, urlparse
 
 import requests
 from mutagen.flac import FLAC, Picture
@@ -69,6 +70,7 @@ class MediaPreview:
     item_count: int = 1
     spotify_tracks: list[SpotifyTrack] | None = None
     entries: list[PlaylistEntry] | None = None
+    canonical_url: str = ""
 
 
 class DownloadCancelled(Exception):
@@ -143,6 +145,22 @@ def _core_title(title: str) -> str:
     return _norm(stripped) or _norm(title)
 
 
+def _extract_youtube_playlist_url(url: str) -> str | None:
+    """If a YouTube URL contains a shareable list= query param, return the normalized playlist URL."""
+    try:
+        parsed = urlparse(url.strip())
+        qs = parse_qs(parsed.query)
+        list_ids = qs.get("list") or []
+        list_id = list_ids[0].strip() if list_ids else ""
+        if not list_id or list_id.upper() in ("WL", "LL") or len(list_id) < 8:
+            return None
+        host = (parsed.netloc or "www.youtube.com").lower()
+        target_host = "music.youtube.com" if "music.youtube.com" in host else "www.youtube.com"
+        return f"https://{target_host}/playlist?list={list_id}"
+    except Exception:
+        return None
+
+
 def inspect_url(url: str) -> MediaPreview:
     """Fetch metadata preview for a YouTube or Spotify URL and auto-detect playlists."""
     clean_url = url.strip()
@@ -173,6 +191,7 @@ def inspect_url(url: str) -> MediaPreview:
             item_count=len(col.tracks),
             spotify_tracks=col.tracks,
             entries=entries,
+            canonical_url=clean_url,
         )
 
     ydl_opts = {
@@ -182,8 +201,23 @@ def inspect_url(url: str) -> MediaPreview:
         "extract_flat": "in_playlist",
         "skip_download": True,
     }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(clean_url, download=False)
+
+    info = None
+    effective_url = clean_url
+    yt_pl_url = _extract_youtube_playlist_url(clean_url)
+    if yt_pl_url and yt_pl_url != clean_url:
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                pl_info = ydl.extract_info(yt_pl_url, download=False)
+            if pl_info and [e for e in (pl_info.get("entries") or []) if isinstance(e, dict)]:
+                info = pl_info
+                effective_url = yt_pl_url
+        except Exception:
+            info = None
+
+    if info is None:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(clean_url, download=False)
 
     if not info:
         raise ValueError("Could not retrieve media information from this URL.")
@@ -231,6 +265,7 @@ def inspect_url(url: str) -> MediaPreview:
         is_playlist=is_pl and bool(raw_entries),
         item_count=max(1, len(raw_entries)) if is_pl else 1,
         entries=playlist_entries,
+        canonical_url=effective_url,
     )
 
 
@@ -654,12 +689,12 @@ def download_media(
     on_log: LogCallback,
     cancel_event: threading.Event,
     selected_indices: list[int] | None = None,
-    ai_api_key: str = "",
-    prematched_urls: dict[int, str] | None = None,
 ) -> list[Path]:
     """Download a YouTube or Spotify URL according to AppConfig."""
     t_start = time.monotonic()
-    out_dir = Path(cfg.download_dir)
+    spotify_source = is_spotify_url(url)
+    effective_cfg = cfg.effective_download_config(is_spotify=spotify_source)
+    out_dir = Path(effective_cfg.download_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ffmpeg_dir = _ffmpeg_location_arg()
@@ -668,22 +703,20 @@ def download_media(
     else:
         on_log("WARN", "SYSTEM", "FFmpeg was not detected. Some conversions may be unavailable.")
 
-    if is_spotify_url(url):
+    if spotify_source:
         results = _download_spotify(
             url,
             out_dir,
-            cfg,
+            effective_cfg,
             ffmpeg_dir,
             on_progress,
             on_log,
             cancel_event,
             selected_indices,
-            ai_api_key=ai_api_key,
-            prematched_urls=prematched_urls,
         )
     else:
         results = _download_youtube(
-            url, out_dir, cfg, ffmpeg_dir, on_progress, on_log, cancel_event, selected_indices
+            url, out_dir, effective_cfg, ffmpeg_dir, on_progress, on_log, cancel_event, selected_indices
         )
 
     elapsed = time.monotonic() - t_start
@@ -765,6 +798,9 @@ def _download_youtube(
         "windowsfilenames": True,
     }
     if selected_indices is not None:
+        pl_target = _extract_youtube_playlist_url(url)
+        if pl_target:
+            url = pl_target
         unique_idx = sorted(set(i for i in selected_indices if i > 0))
         if not unique_idx:
             raise ValueError("Please select at least one item from the playlist.")
@@ -1023,8 +1059,6 @@ def _download_spotify(
     on_log: LogCallback,
     cancel_event: threading.Event,
     selected_indices: list[int] | None = None,
-    ai_api_key: str = "",
-    prematched_urls: dict[int, str] | None = None,
 ) -> list[Path]:
     on_progress(2.0, "Resolving Spotify metadata...", "", "")
     col = resolve_spotify_url(url)
@@ -1038,7 +1072,7 @@ def _download_spotify(
 
     total_tracks = len(numbered_tracks)
     style = getattr(cfg, "search_style", "strict" if cfg.strict_spotify_match else "simple")
-    if style not in ("simple", "strict", "ai-assisted"):
+    if style not in ("simple", "strict"):
         style = "strict" if cfg.strict_spotify_match else "simple"
     on_log("INFO", "SPOTIFY", f"Resolved {total_tracks}/{len(col.tracks)} track(s) ({style} mode): {col.title}")
 
@@ -1054,7 +1088,7 @@ def _download_spotify(
     saved_files: list[Path] = []
     skipped = 0
 
-    for pos, (orig_idx, track) in enumerate(numbered_tracks, start=1):
+    for pos, (_orig_idx, track) in enumerate(numbered_tracks, start=1):
         if cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user.")
 
@@ -1078,53 +1112,7 @@ def _download_spotify(
                 )
 
         used_default_search = False
-        pre_url = (prematched_urls or {}).get(orig_idx)
-        if pre_url:
-            target_url = pre_url
-            on_log("INFO", "SPOTIFY", f"Using verified match for '{track.display_name}' -> {pre_url}")
-        elif style == "ai-assisted" and (ai_api_key or "").strip():
-            on_progress(
-                base_pct,
-                f"[{pos}/{total_tracks}] AI comparing platforms: {track.display_name}",
-                "",
-                "",
-            )
-            try:
-                from core.ai_matcher import compare_platforms_with_ai, fetch_youtube_candidates
-
-                cands = fetch_youtube_candidates(track.search_query, limit=6)
-                if cands:
-                    res = compare_platforms_with_ai(
-                        provider=cfg.ai_provider,
-                        api_key=ai_api_key,
-                        source_track={
-                            "title": track.title,
-                            "artist": track.artist,
-                            "album": track.album,
-                            "duration_sec": int(track.duration_ms / 1000) if track.duration_ms else 0,
-                        },
-                        candidates=cands,
-                        source_platform="Spotify",
-                    )
-                    if 0 <= res.recommended_index < len(cands):
-                        target_url = cands[res.recommended_index]["url"]
-                        on_log(
-                            "INFO",
-                            "AI-MATCH",
-                            f"[{cfg.ai_provider}] {res.verdict} ({res.confidence}%): {res.summary}",
-                        )
-                    else:
-                        target_url = None
-                else:
-                    target_url = None
-            except Exception as exc:
-                on_log("WARN", "AI-MATCH", f"AI comparison failed ({exc}); falling back to strict match.")
-                target_url = _find_strict_spotify_url(track, cancel_event, on_log)
-            if not target_url:
-                skipped += 1
-                on_log("WARN", "SPOTIFY", f"Skipped (no verified match): {track.display_name}")
-                continue
-        elif style in ("strict", "ai-assisted"):
+        if style == "strict":
             on_progress(
                 base_pct,
                 f"[{pos}/{total_tracks}] Verifying match: {track.display_name}",

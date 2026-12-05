@@ -6,10 +6,9 @@ import urllib.request
 
 try:
     import requests
-except ImportError:  # pragma: no cover
-    requests = None  # type: ignore[assignment]
+except ImportError:
+    requests = None 
 
-# Comprehensive ISO 3166-1 alpha-2 country code -> StreamVault language code mapping
 COUNTRY_TO_LANGUAGE: dict[str, str] = {
     "US": "en", "GB": "en", "AU": "en", "CA": "en", "NZ": "en", "SG": "en",
     "IE": "ga",
@@ -95,7 +94,7 @@ def _fallback_os_language(supported_codes: set[str]) -> str:
         loc = None
     if not loc:
         try:
-            loc = locale.getdefaultlocale()[0]  # type: ignore[deprecation]
+            loc = locale.getdefaultlocale()[0]
         except Exception:
             loc = None
     if not loc:
@@ -137,8 +136,6 @@ def detect_ip_language(supported_codes: set[str], timeout: float = 3.0) -> tuple
             return map_country_to_language(cc, supported_codes), cc, cname
     except Exception:
         pass
-
-    # Fallback: ip-api.com
     try:
         data = _http_get_json("http://ip-api.com/json/?fields=status,countryCode,country", timeout)
         if data.get("status") == "success" and data.get("countryCode"):
@@ -148,5 +145,4 @@ def detect_ip_language(supported_codes: set[str], timeout: float = 3.0) -> tuple
     except Exception:
         pass
 
-    # Offline fallback: OS locale
     return _fallback_os_language(supported_codes), "", ""

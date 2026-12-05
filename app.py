@@ -590,8 +590,8 @@ class UpdateWindow(FluentWindow):
 
 
 class InspectWorker(QObject):
-    finished = Signal(str, object, object)  # (url, MediaPreview | None, thumbnail_bytes | None)
-    failed = Signal(str, str)  # (url, error)
+    finished = Signal(str, object, object)
+    failed = Signal(str, str)
 
     def __init__(self, url: str) -> None:
         super().__init__()
@@ -616,7 +616,7 @@ class InspectWorker(QObject):
 class GeoLocaleWorker(QObject):
     """Silently resolves the user's IP country into a StreamVault language code."""
 
-    detected = Signal(str, str, str)  # (lang_code, country_code, country_name)
+    detected = Signal(str, str, str)
 
     def run(self) -> None:
         try:
@@ -629,7 +629,7 @@ class GeoLocaleWorker(QObject):
 class CompareWorker(QObject):
     """Fetches YouTube candidates and compares source vs YouTube tracks via selected AI provider."""
 
-    finished = Signal(int, object, object, object)  # (track_idx, source_track_dict, candidates, AIComparisonResult)
+    finished = Signal(int, object, object, object)
     failed = Signal(str)
 
     def __init__(
@@ -669,7 +669,7 @@ class CompareWorker(QObject):
 
 class DownloadWorker(QObject):
     progress = Signal(float, str, str, str)
-    log = Signal(str, str, str)  # (level, stage, message)
+    log = Signal(str, str, str) 
     finished = Signal(list)
     cancelled = Signal()
     failed = Signal(str)
@@ -734,10 +734,8 @@ class StreamVaultApp(FluentWindow):
         self._prematched_urls: dict[int, str] = {}
         self._last_cmp_candidates: list[dict] = []
         self._last_cmp_track_idx: int = 1
-        # Structured log records: (timestamp_str, level, stage, message)
         self._log_records: list[tuple[str, str, str, str]] = []
 
-        # Auto-detect URL timer
         self._auto_inspect_timer = QTimer(self)
         self._auto_inspect_timer.setSingleShot(True)
         self._auto_inspect_timer.setInterval(550)

@@ -308,9 +308,9 @@ def _format_file_size(path: Path) -> str:
 
 class UpdateWorker(QObject):
     status = Signal(str, dict)
-    progress = Signal(int, bool)  # (pct, indeterminate)
+    progress = Signal(int, bool)
     up_to_date = Signal()
-    ready_to_restart = Signal(str, str)  # (staging_path, asset_name)
+    ready_to_restart = Signal(str, str)
     failed = Signal(str)
 
     def __init__(self, force_repair: bool = False) -> None:
@@ -590,8 +590,8 @@ class UpdateWindow(FluentWindow):
 
 
 class InspectWorker(QObject):
-    finished = Signal(str, object, object)  # (url, MediaPreview | None, thumbnail_bytes | None)
-    failed = Signal(str, str)  # (url, error)
+    finished = Signal(str, object, object)
+    failed = Signal(str, str)
 
     def __init__(self, url: str) -> None:
         super().__init__()
@@ -616,8 +616,7 @@ class InspectWorker(QObject):
 class GeoLocaleWorker(QObject):
     """Silently resolves the user's IP country into a StreamVault language code."""
 
-    detected = Signal(str, str, str)  # (lang_code, country_code, country_name)
-
+    detected = Signal(str, str, str)
     def run(self) -> None:
         try:
             lang_code, cc, cname = detect_ip_language(SUPPORTED_LANGUAGE_CODES)
@@ -629,7 +628,7 @@ class GeoLocaleWorker(QObject):
 class AutoDetectWorker(QObject):
     """Scans active browser tabs and the Spotify desktop app for Spotify or YouTube links."""
 
-    found = Signal(object)  # DetectedLink | None
+    found = Signal(object) 
     diag = Signal(str)
 
     def run(self) -> None:
@@ -647,9 +646,9 @@ class AutoDetectWorker(QObject):
 class AutoDetectInspectWorker(QObject):
     """Fetches server metadata/playlist entries for an auto-detected link off the GUI thread."""
 
-    finished = Signal(str, object, object, str)  # (url, MediaPreview, thumb_bytes, origin)
-    failed = Signal(str, str, str)  # (url, dedupe_key, error)
-
+    finished = Signal(str, object, object, str)
+    failed = Signal(str, str, str)
+    
     def __init__(self, url: str, origin: str, dedupe_key: str) -> None:
         super().__init__()
         self.url = url
@@ -675,7 +674,7 @@ class AutoDetectInspectWorker(QObject):
 
 class DownloadWorker(QObject):
     progress = Signal(float, str, str, str)
-    log = Signal(str, str, str)  # (level, stage, message)
+    log = Signal(str, str, str)
     finished = Signal(list)
     cancelled = Signal()
     failed = Signal(str)
@@ -736,16 +735,13 @@ class StreamVaultApp(FluentWindow):
         self._detect_in_flight: bool = False
         self._auto_detect_dialog_open: bool = False
         self._active_detect_dialog: AutoDetectDialog | None = None
-        # Structured log records: (timestamp_str, level, stage, message)
         self._log_records: list[tuple[str, str, str, str]] = []
 
-        # Auto-detect URL timer
         self._auto_inspect_timer = QTimer(self)
         self._auto_inspect_timer.setSingleShot(True)
         self._auto_inspect_timer.setInterval(550)
         self._auto_inspect_timer.timeout.connect(self._on_auto_inspect_timeout)
 
-        # Background Browser / Spotify App auto-detector timer
         self._auto_detect_timer = QTimer(self)
         self._auto_detect_timer.setInterval(2600)
         self._auto_detect_timer.timeout.connect(self._poll_auto_detect)
@@ -775,7 +771,6 @@ class StreamVaultApp(FluentWindow):
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
-        # Left NavigationView Rail
         self.nav_rail = NavRail(expanded_width=222, compact_width=60)
         nav_layout = QVBoxLayout(self.nav_rail)
         nav_layout.setContentsMargins(8, 12, 8, 14)
@@ -886,8 +881,7 @@ class StreamVaultApp(FluentWindow):
         header_text.addWidget(self.dl_sub_lbl)
         header_row.addLayout(header_text, 1)
         layout.addLayout(header_row)
-
-        # 1. URL Input Card + Auto-Detected Preview & Playlist Selector
+        
         url_card = FluentCard()
         url_lay = QVBoxLayout(url_card)
         url_lay.setContentsMargins(16, 16, 16, 16)
@@ -914,7 +908,6 @@ class StreamVaultApp(FluentWindow):
         url_row.addWidget(self.btn_fetch)
         url_lay.addLayout(url_row)
 
-        # Default vs Advanced Settings toggle directly under link input
         tier_row = QHBoxLayout()
         tier_row.setContentsMargins(0, 2, 0, 0)
         tier_row.setSpacing(12)
@@ -935,7 +928,6 @@ class StreamVaultApp(FluentWindow):
         tier_row.addWidget(self.default_preset_hint, 1)
         url_lay.addLayout(tier_row)
 
-        # Searching Style dropdown ("Simple", "Strict") — only visible in Advanced mode for Spotify URLs
         self.search_style_row_widget = QWidget()
         style_row = QHBoxLayout(self.search_style_row_widget)
         style_row.setContentsMargins(0, 0, 0, 0)
@@ -996,7 +988,6 @@ class StreamVaultApp(FluentWindow):
         prev_lay.addLayout(prev_text, 1)
         prev_outer.addLayout(prev_lay)
 
-        # Interactive Playlist Item Checklist (auto-shown when playlist detected)
         self.playlist_panel = QWidget()
         self.playlist_panel.setVisible(False)
         pl_lay = QVBoxLayout(self.playlist_panel)
@@ -1040,13 +1031,11 @@ class StreamVaultApp(FluentWindow):
         url_lay.addWidget(self.preview_section)
         layout.addWidget(url_card)
 
-        # Container for Advanced Download Settings (hidden in "Default" mode)
         self.advanced_settings_container = QWidget()
         adv_container_lay = QVBoxLayout(self.advanced_settings_container)
         adv_container_lay.setContentsMargins(0, 0, 0, 0)
         adv_container_lay.setSpacing(14)
 
-        # 2. Format & Quality Card
         fmt_card = FluentCard()
         fmt_lay = QVBoxLayout(fmt_card)
         fmt_lay.setContentsMargins(16, 16, 16, 16)
@@ -1097,7 +1086,6 @@ class StreamVaultApp(FluentWindow):
 
         adv_container_lay.addWidget(fmt_card)
 
-        # 3. Advanced Options Card
         adv_card = FluentCard()
         adv_lay = QVBoxLayout(adv_card)
         adv_lay.setContentsMargins(16, 16, 16, 16)
@@ -1180,7 +1168,6 @@ class StreamVaultApp(FluentWindow):
         adv_container_lay.addWidget(adv_card)
         layout.addWidget(self.advanced_settings_container)
 
-        # 4. Action, Progress & Advanced Activity Log Card
         prog_card = FluentCard()
         prog_lay = QVBoxLayout(prog_card)
         prog_lay.setContentsMargins(16, 16, 16, 16)
@@ -1219,7 +1206,6 @@ class StreamVaultApp(FluentWindow):
         self.info_bar.actionClicked.connect(self._open_download_dir)
         prog_lay.addWidget(self.info_bar)
 
-        # Advanced Activity Log Drawer
         log_hdr_row = QHBoxLayout()
         log_hdr_row.setSpacing(10)
         self.btn_toggle_log = FluentButton("", variant="subtle", icon_name="chevron_down")
@@ -1473,7 +1459,6 @@ class StreamVaultApp(FluentWindow):
 
         layout.addWidget(pref_card)
 
-        # Installed Components Card
         comp_card = FluentCard()
         comp_lay = QVBoxLayout(comp_card)
         comp_lay.setContentsMargins(18, 16, 18, 16)

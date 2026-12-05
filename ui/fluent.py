@@ -1078,6 +1078,7 @@ class FluentSegmentedControl(QWidget):
         self._pill_w = 0.0
 
         self.setFixedHeight(36)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
 
@@ -1088,6 +1089,20 @@ class FluentSegmentedControl(QWidget):
         self._anim_w = QPropertyAnimation(self, b"pill_w", self)
         self._anim_w.setDuration(210)
         self._anim_w.setEasingCurve(QEasingCurve.OutCubic)
+
+    def sizeHint(self) -> QSize:
+        n = max(1, len(self._items))
+        fm = QFontMetrics(QFont("Segoe UI Variable Text", 10, QFont.DemiBold))
+        max_seg = 76
+        for label, _, icon_name in self._items:
+            w = fm.horizontalAdvance(label) + 28
+            if icon_name:
+                w += 19
+            max_seg = max(max_seg, w)
+        return QSize(max(140, max_seg * n + 8), 36)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
     def get_pill_x(self) -> float:
         return self._pill_x
@@ -1109,6 +1124,7 @@ class FluentSegmentedControl(QWidget):
 
     def addItem(self, label: str, data: object = None, icon_name: str | None = None) -> None:
         self._items.append((label, data, icon_name))
+        self.updateGeometry()
         self._snap_pill()
         self.update()
 
@@ -1116,6 +1132,8 @@ class FluentSegmentedControl(QWidget):
         if 0 <= index < len(self._items):
             _, data, icon_name = self._items[index]
             self._items[index] = (label, data, icon_name)
+            self.updateGeometry()
+            self._snap_pill()
             self.update()
 
     def currentIndex(self) -> int:
@@ -1137,9 +1155,13 @@ class FluentSegmentedControl(QWidget):
             return
         index = max(0, min(len(self._items) - 1, index))
         if index == self._current_index:
+            self._snap_pill()
             return
         self._current_index = index
-        self._animate_pill()
+        if self.isVisible():
+            self._animate_pill()
+        else:
+            self._snap_pill()
         if not self.signalsBlocked():
             self.currentIndexChanged.emit(index)
 
@@ -1153,9 +1175,12 @@ class FluentSegmentedControl(QWidget):
     def _snap_pill(self) -> None:
         if not self._items:
             return
+        self._anim_x.stop()
+        self._anim_w.stop()
         r = self._segment_rect(self._current_index)
         self._pill_x = r.x()
         self._pill_w = r.width()
+        self.update()
 
     def _animate_pill(self) -> None:
         if not self._items:
@@ -1170,6 +1195,10 @@ class FluentSegmentedControl(QWidget):
         self._anim_w.setStartValue(self._pill_w)
         self._anim_w.setEndValue(target.width())
         self._anim_w.start()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._snap_pill()
 
     def resizeEvent(self, event) -> None:
         self._snap_pill()
@@ -1214,6 +1243,11 @@ class FluentSegmentedControl(QWidget):
 
         if not self._items:
             return
+
+        if self._pill_w <= 1.0:
+            r0 = self._segment_rect(self._current_index)
+            self._pill_x = r0.x()
+            self._pill_w = r0.width()
 
         # Hover tint on inactive segment
         if 0 <= self._hover_index < len(self._items) and self._hover_index != self._current_index:

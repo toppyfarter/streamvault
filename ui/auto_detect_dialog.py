@@ -110,7 +110,6 @@ class AutoDetectDialog(QDialog):
         root.setContentsMargins(12, 10, 12, 10)
         root.setSpacing(6)
 
-        # Compact Top Header
         hdr_row = QHBoxLayout()
         hdr_row.setSpacing(6)
         hdr = QLabel(f"Detected {src_name} ({origin_label})")
@@ -121,7 +120,6 @@ class AutoDetectDialog(QDialog):
         hdr_row.addWidget(tier_lbl)
         root.addLayout(hdr_row)
 
-        # Compact Info Card
         info_card = FluentCard(alt=False)
         info_lay = QHBoxLayout(info_card)
         info_lay.setContentsMargins(10, 8, 10, 8)
@@ -172,7 +170,6 @@ class AutoDetectDialog(QDialog):
         info_lay.addLayout(meta_col, 1)
         root.addWidget(info_card)
 
-        # Playlist song picker OR single-item details
         if preview.is_playlist and preview.entries:
             pl_card = FluentCard(alt=False)
             pl_lay = QVBoxLayout(pl_card)
@@ -308,7 +305,6 @@ class AutoDetectDialog(QDialog):
                 ]
                 user32.SetWindowPos.restype = wintypes.BOOL
                 hwnd = int(self.winId())
-                # HWND_TOPMOST = -1; SWP_NOSIZE (0x0001) | SWP_NOMOVE (0x0002) | SWP_NOACTIVATE (0x0010) | SWP_SHOWWINDOW (0x0040)
                 user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
             except Exception:
                 pass

@@ -53,7 +53,7 @@ class AppConfig:
     theme: str = "dark"
     language: str = "default"
     download_dir: str = ""
-    download_settings_tier: str = "default"  # "default" or "advanced"
+    download_settings_tier: str = "default"
     auto_detect_enabled: bool = True
     mode: str = "video"
     video_format: str = "mp4"
@@ -64,7 +64,7 @@ class AppConfig:
     compression_crf: int = 23
     embed_thumbnail: bool = True
     embed_metadata: bool = True
-    search_style: str = "strict"  # "simple" or "strict"
+    search_style: str = "strict"
     strict_spotify_match: bool = True
     log_verbose: bool = False
 

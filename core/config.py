@@ -53,6 +53,8 @@ class AppConfig:
     theme: str = "dark"
     language: str = "default"
     download_dir: str = ""
+    download_settings_tier: str = "default"  # "default" or "advanced"
+    auto_detect_enabled: bool = True
     mode: str = "video"
     video_format: str = "mp4"
     audio_format: str = "mp3"
@@ -62,17 +64,42 @@ class AppConfig:
     compression_crf: int = 23
     embed_thumbnail: bool = True
     embed_metadata: bool = True
-    search_style: str = "strict"  # "simple", "strict", "ai-assisted"
-    ai_provider: str = "gemini"   # "gemini", "openai", "anthropic", "deepseek", "grok"
+    search_style: str = "strict"  # "simple" or "strict"
     strict_spotify_match: bool = True
     log_verbose: bool = False
 
     def __post_init__(self) -> None:
         if not self.download_dir:
             self.download_dir = str(get_default_download_dir())
-        if self.search_style not in ("simple", "strict", "ai-assisted"):
+        if self.download_settings_tier not in ("default", "advanced"):
+            self.download_settings_tier = "default"
+        if self.search_style not in ("simple", "strict"):
             self.search_style = "strict" if self.strict_spotify_match else "simple"
         self.strict_spotify_match = self.search_style == "strict"
+
+    def effective_download_config(self, is_spotify: bool = False) -> "AppConfig":
+        """Return balanced default settings when in 'default' tier, or full custom settings in 'advanced'."""
+        if self.download_settings_tier == "advanced":
+            return self
+        return AppConfig(
+            theme=self.theme,
+            language=self.language,
+            download_dir=self.download_dir,
+            download_settings_tier="default",
+            auto_detect_enabled=self.auto_detect_enabled,
+            mode="audio" if is_spotify else "video",
+            video_format="mp4",
+            audio_format="mp3",
+            video_quality="1080p",
+            audio_quality="320",
+            codec="auto",
+            compression_crf=23,
+            embed_thumbnail=True,
+            embed_metadata=True,
+            search_style="strict",
+            strict_spotify_match=True,
+            log_verbose=self.log_verbose,
+        )
 
     @classmethod
     def config_path(cls) -> Path:
@@ -86,9 +113,10 @@ class AppConfig:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 valid_fields = {f for f in cls.__dataclass_fields__}
                 filtered = {k: v for k, v in raw.items() if k in valid_fields}
-                # Migrate legacy config without search_style
                 if "search_style" not in raw and "strict_spotify_match" in raw:
                     filtered["search_style"] = "strict" if raw["strict_spotify_match"] else "simple"
+                elif filtered.get("search_style") == "ai-assisted":
+                    filtered["search_style"] = "strict"
                 return cls(**filtered)
             except Exception:
                 pass
